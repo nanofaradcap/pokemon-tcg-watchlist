@@ -81,12 +81,8 @@ Redis is optional. Set `REDIS_URL` to enable caching and request limits; without
 
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
-## Automated Backups
+## Database recovery
 
-A scheduled GitHub Action (`.github/workflows/database-backup.yml`) creates weekly database snapshots and retains them for 30 days. Each scheduled run produces a PostgreSQL `pg_dump` SQL file. For a separate JSON export, run `npm run backup:json`.
+Use [Neon backup and restore](https://neon.com/docs/postgres/backup-restore/branch-restore) for the branch that actually serves production. Confirm the branch and its available restore window before changing or restarting a job that writes prices. To test a recovery point, use a separate recovery branch rather than restoring over production.
 
-To enable the workflow:
-
-1. Add `DATABASE_URL` as a repository secret (Settings → Secrets and variables → Actions).
-2. (Optional) Add a repository variable `SCHEMA_VERSION` to label exported snapshots.
-3. Leave the workflow enabled; it runs every Sunday at 08:00 UTC and uploads the compressed backups as build artifacts with 30-day retention. You can also trigger a manual backup via the *Run workflow* button in GitHub.
+Keep any database exports out of Git and GitHub Actions artifacts. If an independent backup is needed, use encrypted, access-controlled storage and verify that it can be restored. The optional `npm run backup:json` export is not a full database backup and must be kept private.
