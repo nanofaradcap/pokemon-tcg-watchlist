@@ -22,6 +22,7 @@ A modern web application for tracking Pokémon card prices from TCGplayer and Pr
 ## Getting Started
 
 ### Database Setup
+
 Use a separate PostgreSQL database for development. Copy `env.example` to `.env.local`, set `DATABASE_URL`, then run `npm ci`.
 
 ### Editing and administration
@@ -53,9 +54,11 @@ npm test
 npm run type-check
 npm run lint
 npm run build
+node scripts/check-security.mjs
+npm audit --audit-level=high
 ```
 
-`npm test` compiles and runs the Node.js regression suite with mocked database and scraper dependencies. It overrides database/cache connection settings and does not require a live database, Redis, or browser. The same checks run on pushes and pull requests.
+`npm test` compiles and runs the Node.js regression suite with mocked database and scraper dependencies. It overrides database/cache connection settings and does not require a live database, Redis, or browser. The separate security check starts the built app on loopback with ephemeral keys and runs a Chromium smoke test. It requires the browser setup above. These checks run on pushes and pull requests.
 
 Set `REDIS_URL` for shared request limits and caching. Without a ready Redis connection, reads use PostgreSQL and rate limits apply per server process. Vercel supplies the client IP. Other deployments share one bucket per operation unless a trusted proxy is configured in `requestAddress`.
 

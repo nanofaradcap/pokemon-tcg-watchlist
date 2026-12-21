@@ -24,6 +24,10 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run type-check
+      - name: Verify scheduled refresh compiles and loads
+        run: |
+          npx tsc --project tsconfig.lib.json
+          node -e "require('./scripts/daily-refresh-batch.js')"
       - run: npm run lint
       - run: npm run build
       - name: Check isolated Chromium and editor access

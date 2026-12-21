@@ -65,6 +65,13 @@ describe('watchlist access', () => {
     assert.equal(isEditorRequest(request({ ...browser, 'sec-fetch-site': 'same-site' })), false)
   })
 
+  it('compares the original host and port when Next normalizes loopback URLs', () => {
+    const headers = { ...browser, host: '127.0.0.1:3217', origin: 'https://127.0.0.1:3217' }
+    const url = 'https://localhost:3217/api/editor'
+    assert.equal(isEditorRequest(new NextRequest(url, { headers })), true)
+    assert.equal(isEditorRequest(new NextRequest(url, { headers: { ...headers, origin: 'https://127.0.0.1:3218' } })), false)
+  })
+
   it('rejects changed, expired and rotated sessions', () => {
     const now = Date.now()
     mock.method(Date, 'now', () => now)

@@ -24,6 +24,7 @@ export async function scrapePriceCharting(url: string): Promise<PriceChartingDat
   const browser = await launchBrowser()
   // Reduced timeout since we're using faster wait strategies (domcontentloaded instead of networkidle0)
   const timeout = 20000 // 20 seconds
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     const page = await newCardPage(browser, 'pricecharting')
@@ -182,13 +183,14 @@ export async function scrapePriceCharting(url: string): Promise<PriceChartingDat
           grade10Price: data.grade10Price
         }
       })(),
-      new Promise<PriceChartingData>((_, reject) => 
-        setTimeout(() => reject(new Error('PriceCharting scraping timed out')), timeout)
-      )
+      new Promise<PriceChartingData>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('PriceCharting scraping timed out')), timeout)
+      })
     ])
 
     return result as PriceChartingData
   } finally {
+    clearTimeout(timer)
     await browser.close()
   }
 }

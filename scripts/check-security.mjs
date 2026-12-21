@@ -6,7 +6,8 @@ import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const requireFromRoot = createRequire(import.meta.url)
-const { launchBrowser, newCardPage } = requireFromRoot('../.test-build/lib/scraper-policy.js')
+const policy = requireFromRoot('../.test-build/lib/scraper-policy.js')
+const { launchBrowser, newCardPage } = policy
 const browser = await launchBrowser()
 try {
   const page = await newCardPage(browser, 'tcgplayer')
@@ -15,6 +16,27 @@ try {
   await assert.rejects(page.goto('https://example.invalid/'), /ERR_BLOCKED_BY_CLIENT/)
 } finally {
   await browser.close()
+}
+
+// Use the production extractors with local HTML in place of vendor requests.
+policy.newCardPage = async (browser, source) => {
+  const page = await newCardPage(browser, source)
+  const html = source === 'tcgplayer'
+    ? '<h1>Sample Card</h1><p>Market Price $12.50</p>'
+    : '<h1 id="product_name">Sample Card #1</h1><div id="price_data"><div id="used_price"><span class="price">$7.75</span></div></div>'
+  page.goto = async () => page.setContent(html)
+  return page
+}
+try {
+  const { scrapeTcgplayer } = requireFromRoot('../.test-build/lib/tcgplayer-scraping.js')
+  const { scrapePriceCharting } = requireFromRoot('../.test-build/lib/pricecharting-scraping.js')
+  const tcg = await scrapeTcgplayer('https://www.tcgplayer.com/product/123/sample', '123')
+  assert.equal(tcg.marketPrice, 12.5)
+  const pc = await scrapePriceCharting('https://www.pricecharting.com/game/pokemon/sample')
+  assert.equal(pc.ungradedPrice, 7.75)
+  console.log('Card extraction fixtures passed')
+} finally {
+  policy.newCardPage = newCardPage
 }
 
 const editor = randomBytes(32).toString('hex')
@@ -59,6 +81,31 @@ try {
   }
   assert.equal((await fetch(origin + '/api/trigger-github-action')).status, 405)
   assert.equal((await fetch(endpoint, { method: 'DELETE', headers: session })).status, 200)
+  // Exercise the controls and the cookie in a real browser. Only the public
+  // card listing is mocked, so no database or vendor access is needed.
+  const ui = await launchBrowser()
+  try {
+    const page = await ui.newPage()
+    page.setDefaultTimeout(10000)
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/api/cards') return route.fulfill({ json: [] })
+      return route.continue()
+    })
+    await page.goto(origin + '/work')
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('Edit watchlist').click()
+    await page.getByLabel('Editor key').fill(editor)
+    await button('Unlock').click()
+    await button('Add Card').waitFor()
+    await page.reload()
+    await button('Lock editing').click()
+    await button('Edit watchlist').waitFor()
+    assert.equal((await page.context().cookies()).some(c => c.name === '__Host-watchlist-editor'), false)
+  } finally {
+    await ui.close()
+  }
   console.log('Built app access and Chromium checks passed')
 } finally {
   server.kill()

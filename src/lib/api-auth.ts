@@ -38,9 +38,14 @@ export function checkApiSecret(req: NextRequest): NextResponse | null {
 export function isEditorRequest(req: NextRequest): boolean {
   const site = req.headers.get('sec-fetch-site')
   const origin = req.headers.get('origin')
+  // NextURL can normalize a loopback address to "localhost". Use the exact
+  // authority the browser addressed, including the port.
+  const host = req.headers.get('host') ?? req.nextUrl.host
+  const protocol = process.env.VERCEL_ENV === 'production' || process.env.VERCEL_ENV === 'preview'
+    ? 'https:' : req.nextUrl.protocol
   return req.headers.get('x-watchlist-request') === '1'
     && (!site || site === 'same-origin')
-    && (!origin || origin === req.nextUrl.origin)
+    && (!origin || origin === protocol + '//' + host)
 }
 
 function signature(key: string, payload: string) {
