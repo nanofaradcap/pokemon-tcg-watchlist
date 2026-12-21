@@ -1,18 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimit, requestAddress } from '@/lib/rate-limit'
+import { cardUrlSchema } from '@/lib/card-validation'
 import { parseCardUrl } from '@/lib/card-url'
+import { isCardImageUrl } from '@/lib/card-images'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
-
-function isAllowedPriceChartingUrl(rawUrl: string): boolean {
-  try {
-    return parseCardUrl(rawUrl).sourceType === 'pricecharting'
-  } catch {
-    return false
-  }
-}
 
 function extractPriceChartingImageUrl(html: string): string | null {
   const primaryMatch = html.match(
@@ -42,12 +36,13 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    const sourceUrl = req.nextUrl.searchParams.get('sourceUrl')
-    if (!sourceUrl || !isAllowedPriceChartingUrl(sourceUrl)) {
+    const input = cardUrlSchema.safeParse(req.nextUrl.searchParams.get('sourceUrl'))
+    const source = input.success ? parseCardUrl(input.data) : null
+    if (source?.sourceType !== 'pricecharting') {
       return NextResponse.json({ error: 'Invalid source URL' }, { status: 400 })
     }
 
-    const response = await fetch(parseCardUrl(sourceUrl).url, {
+    const response = await fetch(source.url, {
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
@@ -64,7 +59,7 @@ export async function GET(req: NextRequest) {
 
     const html = await response.text()
     const imageUrl = extractPriceChartingImageUrl(html)
-    if (!imageUrl) {
+    if (!isCardImageUrl(imageUrl)) {
       return NextResponse.json({ error: 'Image URL not found' }, { status: 404 })
     }
 

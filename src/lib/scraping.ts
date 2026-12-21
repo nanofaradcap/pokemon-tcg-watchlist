@@ -1,5 +1,6 @@
 import { parseCardUrl } from './card-url'
-import { chromium } from '@playwright/test'
+import { launchBrowser, newCardPage } from './scraper-policy'
+import { isCardImageUrl } from './card-images'
 
 export interface ScrapedData {
   url: string
@@ -21,29 +22,13 @@ export async function scrapeWithPlaywright(url: string, productId: string): Prom
   // Set a timeout for the entire Playwright operation
   const timeout = 25000 // 25 seconds (leaving 5s buffer for Vercel's 30s limit)
   
-  const browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-accelerated-2d-canvas',
-      '--no-first-run',
-      '--no-zygote',
-      '--disable-gpu',
-      '--disable-web-security',
-      '--disable-features=VizDisplayCompositor'
-    ]
-  })
+  const browser = await launchBrowser()
 
   try {
     // Wrap the entire Playwright operation in a timeout
     const result = await Promise.race([
       (async () => {
-        const page = await browser.newPage({
-          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-        })
-
+        const page = await newCardPage(browser, 'tcgplayer')
         const pageTimeout = Number(process.env.SCRAPE_TIMEOUT_MS ?? 15000)
         await page.goto(url, { waitUntil: 'networkidle', timeout: pageTimeout })
 
@@ -126,7 +111,7 @@ export async function scrapeWithPlaywright(url: string, productId: string): Prom
           : null
 
         // Construct or normalize image URL to 1000x1000 product image
-        let imageUrl = data.imageUrl || `https://tcgplayer-cdn.tcgplayer.com/product/${productId}_in_1000x1000.jpg`
+        let imageUrl = isCardImageUrl(data.imageUrl) ? data.imageUrl : `https://tcgplayer-cdn.tcgplayer.com/product/${productId}_in_1000x1000.jpg`
         const cdnMatch = imageUrl.match(/^(https:\/\/tcgplayer-cdn\.tcgplayer\.com\/product\/)\d+_in_\d+x\d+(\.jpg)$/)
         if (cdnMatch) {
           // Force 1000x1000 variant

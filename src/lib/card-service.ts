@@ -1,7 +1,7 @@
 import type { PrismaClient } from '@prisma/client'
 import { prisma } from './prisma'
 import { extractCardMatch, areCardsSame, type CardMatch } from './card-matching'
-import { scrapeWithPuppeteer } from './puppeteer-scraping'
+import { scrapeTcgplayer } from './tcgplayer-scraping'
 import { scrapePriceCharting } from './pricecharting-scraping'
 import { scrapeWithFallback } from './scraping-fallback'
 import { withRedis } from './redis'
@@ -716,7 +716,7 @@ export class CardService {
     }
     
     // Update source metadata.
-    // scrapeCardData() returns productId: '' when Puppeteer scraping fails (see
+    // scrapeCardData() returns productId: '' when TCGplayer scraping fails (see
     // its catch branch), so an empty/falsy productId here does not mean "this
     // source has no product ID" - it can also mean "we failed to look it up this
     // time". Only overwrite productId when the new data actually provides a
@@ -812,10 +812,10 @@ export class CardService {
     const source = parseCardUrl(url)
     if (source.sourceType === 'tcgplayer') {
       try {
-        const scrapedData = await scrapeWithPuppeteer(source.url, source.productId)
+        const scrapedData = await scrapeTcgplayer(source.url, source.productId)
         return { ...scrapedData, ...source, currency: 'USD' }
       } catch (error) {
-        console.warn('Puppeteer scraping failed, using fallback:', error)
+        console.warn('TCGplayer scraping failed, using fallback:', error)
         const fallbackData = await scrapeWithFallback(source.url, source.productId)
         return { ...fallbackData, ...source, currency: 'USD' }
       }

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { buildImageCandidates, getPriceChartingSourceUrl, type CardImageData } from '../lib/card-images'
+import { isCardImageUrl, buildImageCandidates, getPriceChartingSourceUrl, type CardImageData } from '../lib/card-images'
 
 export function CardImage({ card, priority = false }: { card: CardImageData; priority?: boolean }) {
   // Reset failed candidates when the card's stored image or sources change.
@@ -25,7 +25,7 @@ function CardImageContent({ card, priority }: { card: CardImageData; priority: b
       const response = await fetch(`/api/images/pricecharting?sourceUrl=${encodeURIComponent(sourceUrl!)}`, { signal })
       if (!response.ok) throw new Error('Image recovery failed')
       const data = await response.json()
-      if (typeof data.imageUrl !== 'string' || !/^https:\/\//.test(data.imageUrl)) {
+      if (!isCardImageUrl(data.imageUrl)) {
         throw new Error('Image recovery returned no image')
       }
       return data.imageUrl as string

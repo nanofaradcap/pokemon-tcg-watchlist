@@ -46,9 +46,11 @@
    NEXT_PUBLIC_APP_URL=https://cards.chencat.com
    ```
 
-3. **Configure access before deploying**. Generate two fresh independent values using `openssl rand -hex 32` twice. Set `WATCHLIST_EDITOR_KEY` for UI edits and `WATCHLIST_ADMIN_KEY` only if administrative API access is needed. Use separate values for each environment. Remove `NEXT_PUBLIC_API_SECRET` and `API_SECRET`. Never reuse an old key. Replace old credentials in any automation and restrict or retire old deployments that still accept them.
+3. **Set the runtime**. Use Node.js 24 with Linux x64 functions for the bundled Chromium browser. Remove any obsolete `CHROMIUM_PACK_URL` setting.
 
-4. **Deploy**:
+4. **Configure access before deploying**. Generate two fresh independent values using `openssl rand -hex 32` twice. Set `WATCHLIST_EDITOR_KEY` for UI edits and `WATCHLIST_ADMIN_KEY` only if administrative API access is needed. Use separate values for each environment. Remove `NEXT_PUBLIC_API_SECRET` and `API_SECRET`. Never reuse an old key. Replace old credentials in any automation and restrict or retire old deployments that still accept them.
+
+5. **Deploy**:
    - Click "Deploy"
    - Wait for the build to complete
 

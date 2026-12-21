@@ -27,6 +27,9 @@ on:
         default: 'false'
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   group: weekly-card-refresh
   cancel-in-progress: false
@@ -39,12 +42,14 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
@@ -62,11 +67,3 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           NODE_ENV: production
         run: node scripts/daily-refresh-batch.js
-
-      - name: Upload refresh logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: refresh-logs-${{ github.run_id }}
-          path: logs/
-          retention-days: 7

@@ -33,7 +33,10 @@ For administrative API calls, send `WATCHLIST_ADMIN_KEY` in the `x-api-secret` h
 Generate each key separately with `openssl rand -hex 32`. Missing keys disable the corresponding access method, including during development. Matching keys disable both. Do not put keys in Git, frontend variables, or URLs. See [deployment](DEPLOYMENT.md) for rotation.
 
 ### Development Server
-First, run the development server:
+
+Use Node.js 24. Install the matching local browser with `npx playwright-core install chromium`. The hosted Linux workers use the Chromium binary pinned in the lockfile. To run the batch script locally, compile the server library first with `npx tsc -p tsconfig.lib.json`.
+
+Start the app with the following command.
 
 ```bash
 npm run dev
@@ -69,7 +72,7 @@ Set `REDIS_URL` for shared request limits and caching. Without a ready Redis con
 - **Frontend**: Next.js 15, React 19, TypeScript
 - **Styling**: Tailwind CSS
 - **Database**: PostgreSQL with Prisma ORM
-- **Web Scraping**: Puppeteer with Chromium
+- **Web Scraping**: Playwright with Chromium
 - **Deployment**: Vercel
 
 ## Deploy on Vercel

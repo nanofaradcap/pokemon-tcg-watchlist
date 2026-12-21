@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client'
 import { CardService, type CardWithSources } from '../card-service'
 import { prisma } from '../prisma'
 import * as database from '../prisma'
-import * as tcgScraper from '../puppeteer-scraping'
+import * as tcgScraper from '../tcgplayer-scraping'
 import * as pcScraper from '../pricecharting-scraping'
 import * as cache from '../redis'
 
@@ -34,7 +34,7 @@ beforeEach(() => {
   )
   Object.assign(fakePrisma, { $transaction: async () => { throw new Error('Unexpected transaction') } })
   Object.defineProperty(database, 'prisma', { value: fakePrisma, configurable: true })
-  mock.method(tcgScraper, 'scrapeWithPuppeteer', async () => { throw new Error('Unexpected TCGplayer scrape') })
+  mock.method(tcgScraper, 'scrapeTcgplayer', async () => { throw new Error('Unexpected TCGplayer scrape') })
   mock.method(pcScraper, 'scrapePriceCharting', async () => { throw new Error('Unexpected PriceCharting scrape') })
   mock.method(console, 'log', () => {})
   mock.method(console, 'warn', () => {})
@@ -83,7 +83,7 @@ describe('CardService', () => {
     mock.method(prisma.profile, 'findMany', async () => [])
     mock.method(prisma.cardSource, 'update', async () => card.sources[0] as never)
     mockTransaction()
-    mock.method(tcgScraper, 'scrapeWithPuppeteer', async () => ({
+    mock.method(tcgScraper, 'scrapeTcgplayer', async () => ({
       url: card.sources[0].url, productId: '123', name: 'Pikachu', marketPrice: 0,
       ungradedPrice: NaN, grade7Price: -1, grade8Price: Infinity, grade9Price: 20,
     }))

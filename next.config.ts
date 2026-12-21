@@ -1,16 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  images: {
-    remotePatterns: [
-      { protocol: 'https', hostname: 'product-images.tcgplayer.com' },
-      { protocol: 'https', hostname: 'tcgplayer-cdn.tcgplayer.com' },
-      { protocol: 'https', hostname: 'www.tcgplayer.com' },
-      { protocol: 'https', hostname: 'tcgplayer.com' },
-      { protocol: 'https', hostname: 'storage.googleapis.com' },
-    ],
+  // Cards use direct CDN URLs. Don't expose an unused remote image proxy.
+  images: { unoptimized: true },
+  serverExternalPackages: ['@sparticuz/chromium', 'playwright-core'],
+  outputFileTracingIncludes: {
+    '/api/cards': ['./node_modules/@sparticuz/chromium/bin/**'],
+    '/api/cards/refresh': ['./node_modules/@sparticuz/chromium/bin/**'],
+    '/api/scrape': ['./node_modules/@sparticuz/chromium/bin/**'],
   },
-  serverExternalPackages: ['@sparticuz/chromium-min'],
   // Production optimizations
   compress: true,
   poweredByHeader: false,
@@ -37,7 +35,7 @@ const nextConfig: NextConfig = {
 
     const connectSrc = isDev
       ? "'self' ws: wss:"  // Allow WebSocket connections for HMR
-      : "'self' https:";
+      : "'self'";
 
     return [
       {
@@ -57,7 +55,7 @@ const nextConfig: NextConfig = {
           },
           {
             key: 'X-XSS-Protection',
-            value: '1; mode=block',
+            value: '0',
           },
           {
             key: 'Strict-Transport-Security',
@@ -65,7 +63,7 @@ const nextConfig: NextConfig = {
           },
           {
             key: 'Content-Security-Policy',
-            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src ${connectSrc}; font-src 'self'; object-src 'none'; media-src 'self'; frame-src 'none';`,
+            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://product-images.tcgplayer.com https://tcgplayer-cdn.tcgplayer.com https://storage.googleapis.com/images.pricecharting.com/; connect-src ${connectSrc}; font-src 'self'; object-src 'none'; media-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';`,
           },
         ],
       },

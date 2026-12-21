@@ -9,6 +9,20 @@ export interface CardImageData {
   mergedUrls?: string[]
 }
 
+export function isCardImageUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 2048) return false
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return false
+    if (url.hostname === 'product-images.tcgplayer.com') return true
+    if (url.hostname === 'tcgplayer-cdn.tcgplayer.com') return url.pathname.startsWith('/product/')
+    return url.hostname === 'storage.googleapis.com'
+      && /^\/images\.pricecharting\.com\/[\w-]+\/\d+\.jpg$/i.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
 const TCGPLAYER_PRODUCT_ID_REGEX = /\/product\/(\d+)(?:\/|$|\?)/
 
 const extractProductIdFromUrl = (url?: string): string | undefined => {
@@ -42,7 +56,7 @@ export const buildImageCandidates = (card: CardImageData): string[] => {
   const addCandidate = (url?: string) => {
     if (!url || typeof url !== 'string') return
     const trimmed = url.trim()
-    if (!trimmed || !/^https?:\/\//i.test(trimmed)) return
+    if (!isCardImageUrl(trimmed)) return
     candidates.add(trimmed)
 
     // PriceCharting can serve either thumbnail or full-size; keep both as fallbacks.
@@ -91,8 +105,8 @@ export const getPriceChartingSourceUrl = (card: CardImageData): string | undefin
 }
 
 export function refreshedCardImage(current: string | null | undefined, candidate: unknown): string | undefined {
-  if (typeof candidate !== 'string' || !candidate.startsWith('https://') || current === candidate) return undefined
-  if (!current) return candidate
+  if (!isCardImageUrl(candidate) || current === candidate) return undefined
+  if (!isCardImageUrl(current)) return candidate
   // Replace rotated PriceCharting assets while preserving preferred TCGplayer images.
   const priceChartingImage = 'https://storage.googleapis.com/images.pricecharting.com/'
   if (current.startsWith(priceChartingImage) && candidate.startsWith(priceChartingImage)) return candidate

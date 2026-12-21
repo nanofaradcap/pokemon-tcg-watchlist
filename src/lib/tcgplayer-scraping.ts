@@ -1,43 +1,11 @@
 import { parseCardUrl } from './card-url'
-import chromium from '@sparticuz/chromium-min'
-
-const DEFAULT_CHROMIUM_VERSION = 'v138.0.2'
-
-function resolveChromiumPackUrl(): string {
-  if (process.env.CHROMIUM_PACK_URL) {
-    return process.env.CHROMIUM_PACK_URL
-  }
-
-  const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
-  return `https://github.com/Sparticuz/chromium/releases/download/${DEFAULT_CHROMIUM_VERSION}/chromium-${DEFAULT_CHROMIUM_VERSION}-pack.${arch}.tar`
-}
-
-type Browser = import('puppeteer-core').Browser
-type LaunchOptions = import('puppeteer-core').LaunchOptions
-
-type PuppeteerLike = {
-  launch(options?: LaunchOptions): Promise<Browser>
-}
+import { launchBrowser, newCardPage } from './scraper-policy'
+import { isCardImageUrl } from './card-images'
 
 interface MarketPriceCandidate {
   price: number
   source: string
   confidence: number
-}
-
-let cachedPuppeteer: PuppeteerLike | null = null
-
-async function loadPuppeteer(): Promise<PuppeteerLike> {
-  if (cachedPuppeteer) return cachedPuppeteer
-
-  const importedModule = process.env.VERCEL
-    ? await import('puppeteer-core')
-    : await import('puppeteer')
-
-  const puppeteer = (importedModule && 'default' in importedModule ? importedModule.default : importedModule) as PuppeteerLike
-
-  cachedPuppeteer = puppeteer
-  return puppeteer
 }
 
 export interface ScrapedData {
@@ -177,54 +145,16 @@ function chooseBestPriceCandidate(candidates: MarketPriceCandidate[]): MarketPri
   return validCandidates[0] ?? null
 }
 
-export async function scrapeWithPuppeteer(url: string, productId: string): Promise<ScrapedData> {
+export async function scrapeTcgplayer(url: string, productId: string): Promise<ScrapedData> {
   const source = parseCardUrl(url)
   if (source.sourceType !== 'tcgplayer') throw new Error('Invalid tcgplayer URL')
   url = source.url
   productId = source.productId
 
-  let browser: Browser | null = null
+  const browser = await launchBrowser()
   
   try {
-    // Configure Puppeteer for Vercel
-    const puppeteer = await loadPuppeteer()
-
-    const launchOptions: LaunchOptions = {
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--no-first-run',
-        '--no-zygote',
-        '--disable-gpu',
-        '--disable-web-security',
-        '--disable-features=VizDisplayCompositor',
-        '--single-process',
-        '--disable-background-timer-throttling',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding'
-      ],
-    }
-
-    if (process.env.VERCEL) {
-      const chromiumPackUrl = resolveChromiumPackUrl()
-      const executablePath = await chromium.executablePath(chromiumPackUrl)
-
-      if (!executablePath) {
-        throw new Error('Failed to resolve Chromium executable path in Vercel environment')
-      }
-
-      launchOptions.headless = 'shell'
-      launchOptions.args = chromium.args || launchOptions.args
-      launchOptions.defaultViewport = { width: 1280, height: 720 }
-      launchOptions.executablePath = executablePath
-    }
-
-    browser = await puppeteer.launch(launchOptions)
-
-    const page = await browser.newPage()
+    const page = await newCardPage(browser, 'tcgplayer')
     const networkPriceCandidates: MarketPriceCandidate[] = []
     const networkCandidateReads: Promise<void>[] = []
 
@@ -246,18 +176,11 @@ export async function scrapeWithPuppeteer(url: string, productId: string): Promi
       const pendingRead = readCandidate()
       networkCandidateReads.push(pendingRead)
     })
-    
-    // Set user agent
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
-    
-    // Set viewport
-    await page.setViewport({ width: 1280, height: 720 })
-    
+
     // Navigate to the page with timeout
-    await page.goto(url, { 
-      waitUntil: 'networkidle2', 
-      timeout: 15000 
-    })
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
+    // Let pricing requests settle, without hanging on continuous traffic.
+    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
 
     // Wait for content to load
     try {
@@ -647,7 +570,7 @@ export async function scrapeWithPuppeteer(url: string, productId: string): Promi
 
     // Prefer canonical CDN image; fall back only if scraping produced a URL on a different host.
     const scrapedImage = data.imageUrl || undefined
-    const imageUrl = scrapedImage && !scrapedImage.includes('tcgplayer-cdn.tcgplayer.com/')
+    const imageUrl = isCardImageUrl(scrapedImage) && !scrapedImage.includes('tcgplayer-cdn.tcgplayer.com/')
       ? scrapedImage
       : canonicalImageUrl
 
@@ -664,8 +587,6 @@ export async function scrapeWithPuppeteer(url: string, productId: string): Promi
     }
 
   } finally {
-    if (browser) {
-      await browser.close()
-    }
+    await browser.close()
   }
 }

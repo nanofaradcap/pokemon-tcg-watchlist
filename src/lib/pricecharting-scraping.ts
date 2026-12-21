@@ -1,38 +1,6 @@
 import { parseCardUrl } from './card-url'
-import chromium from '@sparticuz/chromium-min'
-
-const DEFAULT_CHROMIUM_VERSION = 'v138.0.2'
-
-function resolveChromiumPackUrl(): string {
-  if (process.env.CHROMIUM_PACK_URL) {
-    return process.env.CHROMIUM_PACK_URL
-  }
-
-  const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
-  return `https://github.com/Sparticuz/chromium/releases/download/${DEFAULT_CHROMIUM_VERSION}/chromium-${DEFAULT_CHROMIUM_VERSION}-pack.${arch}.tar`
-}
-
-type Browser = import('puppeteer-core').Browser
-type LaunchOptions = import('puppeteer-core').LaunchOptions
-
-type PuppeteerLike = {
-  launch(options?: LaunchOptions): Promise<Browser>
-}
-
-let cachedPuppeteer: PuppeteerLike | null = null
-
-async function loadPuppeteer(): Promise<PuppeteerLike> {
-  if (cachedPuppeteer) return cachedPuppeteer
-
-  const importedModule = process.env.VERCEL
-    ? await import('puppeteer-core')
-    : await import('puppeteer')
-
-  const puppeteer = (importedModule && 'default' in importedModule ? importedModule.default : importedModule) as PuppeteerLike
-
-  cachedPuppeteer = puppeteer
-  return puppeteer
-}
+import { launchBrowser, newCardPage } from './scraper-policy'
+import { isCardImageUrl } from './card-images'
 
 export interface PriceChartingData {
   url: string
@@ -53,52 +21,12 @@ export async function scrapePriceCharting(url: string): Promise<PriceChartingDat
   if (source.sourceType !== 'pricecharting') throw new Error('Invalid pricecharting URL')
   url = source.url
 
-  let browser: Browser | null = null
+  const browser = await launchBrowser()
   // Reduced timeout since we're using faster wait strategies (domcontentloaded instead of networkidle0)
   const timeout = 20000 // 20 seconds
 
   try {
-    const puppeteer = await loadPuppeteer()
-
-    const launchOptions: LaunchOptions = {
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--no-first-run',
-        '--no-zygote',
-        '--disable-gpu',
-        '--disable-web-security',
-        '--disable-features=VizDisplayCompositor',
-        '--single-process',
-        '--disable-background-timer-throttling',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding'
-      ],
-    }
-
-    if (process.env.VERCEL) {
-      const chromiumPackUrl = resolveChromiumPackUrl()
-      const executablePath = await chromium.executablePath(chromiumPackUrl)
-
-      if (!executablePath) {
-        throw new Error('Failed to resolve Chromium executable path in Vercel environment')
-      }
-
-      launchOptions.headless = 'shell'
-      launchOptions.args = chromium.args || launchOptions.args
-      launchOptions.defaultViewport = { width: 1280, height: 720 }
-      launchOptions.executablePath = executablePath
-    }
-
-    browser = await puppeteer.launch(launchOptions)
-
-    const page = await browser.newPage()
-    
-    // Set user agent
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
+    const page = await newCardPage(browser, 'pricecharting')
 
     const result = await Promise.race([
       (async () => {
@@ -245,7 +173,7 @@ export async function scrapePriceCharting(url: string): Promise<PriceChartingDat
           name: data.name || 'Unknown Card',
           setDisplay: data.setDisplay || undefined,
           cardNumber: data.cardNumber || undefined,
-          imageUrl: data.imageUrl || undefined,
+          imageUrl: isCardImageUrl(data.imageUrl) ? data.imageUrl : undefined,
           ungradedPrice: data.ungradedPrice,
           grade7Price: data.grade7Price,
           grade8Price: data.grade8Price,
@@ -261,8 +189,6 @@ export async function scrapePriceCharting(url: string): Promise<PriceChartingDat
 
     return result as PriceChartingData
   } finally {
-    if (browser) {
-      await browser.close()
-    }
+    await browser.close()
   }
 }

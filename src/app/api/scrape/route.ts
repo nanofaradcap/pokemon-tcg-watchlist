@@ -3,7 +3,7 @@ export const dynamic = 'force-dynamic'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { scrapeWithPuppeteer } from '@/lib/puppeteer-scraping'
+import { scrapeTcgplayer } from '@/lib/tcgplayer-scraping'
 import { checkRateLimit, requestAddress } from '@/lib/rate-limit'
 import { parseCardUrl } from '@/lib/card-url'
 import { cardUrlSchema } from '@/lib/card-validation'
@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     }
     const productId = source.productId
 
-    return NextResponse.json(await scrapeWithPuppeteer(source.url, productId))
+    return NextResponse.json(await scrapeTcgplayer(source.url, productId))
   } catch (error) {
     if (error instanceof SyntaxError) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })

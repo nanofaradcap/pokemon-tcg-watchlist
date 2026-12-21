@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseCardUrl } from '../card-url'
 import { cardUrlSchema } from '../card-validation'
-import { scrapeWithPuppeteer } from '../puppeteer-scraping'
+import { scrapeTcgplayer } from '../tcgplayer-scraping'
 import { scrapePriceCharting } from '../pricecharting-scraping'
 
 const invalidUrls = [
@@ -51,7 +51,7 @@ describe('card URLs', () => {
   })
 
   it('rejects invalid persisted sources before launching a scraper', async () => {
-    await assert.rejects(scrapeWithPuppeteer(invalidUrls[0], '123'))
+    await assert.rejects(scrapeTcgplayer(invalidUrls[0], '123'))
     await assert.rejects(scrapePriceCharting(invalidUrls[0]))
     await assert.rejects(scrapePriceCharting('https://tcgplayer.com/product/123'))
   })

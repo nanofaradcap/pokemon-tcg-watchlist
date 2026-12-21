@@ -9,19 +9,21 @@ const path = require('path')
 
 // Import scraping functions from compiled dist
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { scrapeWithPuppeteer } = require('../dist/lib/puppeteer-scraping')
+const { scrapeTcgplayer } = require('../dist/lib/tcgplayer-scraping')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { scrapePriceCharting } = require('../dist/lib/pricecharting-scraping')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { scrapeWithFallback } = require('../dist/lib/scraping-fallback')
+const { parseCardUrl } = require('../dist/lib/card-url')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { refreshedCardImage } = require('../dist/lib/card-images')
 
 const prisma = new PrismaClient()
 
-function parseOptionalPositiveInt(value) {
-  const parsed = parseInt(value || '', 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+function boundedInt(value, fallback, maximum) {
+  if (!value) return fallback
+  const n = Number(value)
+  if (!Number.isSafeInteger(n) || n < 1 || n > maximum) throw new Error('Invalid refresh settings')
+  return n
 }
 
 function parseBoolean(value) {
@@ -34,18 +36,18 @@ function isValidPrice(value) {
 
 class SmartBatcher {
   constructor() {
-    this.batchSize = parseInt(process.env.BATCH_SIZE || '10')
-    this.delayMinutes = parseInt(process.env.DELAY_MINUTES || '2')
+    this.batchSize = boundedInt(process.env.BATCH_SIZE, 10, 50)
+    this.delayMinutes = boundedInt(process.env.DELAY_MINUTES, 2, 60)
     this.delayMs = this.delayMinutes * 60 * 1000
     // Pacing applied between individual source refreshes for the same card
     // (e.g. a TCGplayer source and a PriceCharting source merged onto one
     // card), so a multi-source card doesn't fire back-to-back requests at
     // either site with no gap.
     this.sourceDelayMs = parseInt(process.env.SOURCE_DELAY_MS || '3000')
-    this.maxCards = parseOptionalPositiveInt(process.env.MAX_CARDS)
+    this.maxCards = boundedInt(process.env.MAX_CARDS, null, 10000)
     this.dryRun = parseBoolean(process.env.DRY_RUN)
     this.logDir = path.join(process.cwd(), 'logs')
-    this.ensureLogDir()
+    if (!process.env.GITHUB_ACTIONS) this.ensureLogDir()
   }
 
   ensureLogDir() {
@@ -54,10 +56,13 @@ class SmartBatcher {
     }
   }
 
-  log(message, level = 'INFO') {
+  log(message, level = 'INFO', privateDetails = false) {
+    // GitHub Actions logs are public. Keep individual cards, URLs and errors local.
+    if (privateDetails && process.env.GITHUB_ACTIONS) return
     const timestamp = new Date().toISOString()
     const logMessage = `[${timestamp}] [${level}] ${message}`
     console.log(logMessage)
+    if (process.env.GITHUB_ACTIONS) return
     
     // Also write to log file
     const logFile = path.join(this.logDir, `refresh-${new Date().toISOString().split('T')[0]}.log`)
@@ -116,7 +121,7 @@ class SmartBatcher {
     cardResults.forEach((result, index) => {
       if (result.status === 'fulfilled') {
         results.successful++
-        this.log(`✅ Card ${cards[index].name} refreshed successfully`)
+        this.log(`✅ Card ${cards[index].name} refreshed successfully`, 'INFO', true)
       } else {
         results.failed++
         const error = result.reason
@@ -125,7 +130,7 @@ class SmartBatcher {
           cardName: cards[index].name,
           error: error.message || 'Unknown error'
         })
-        this.log(`❌ Card ${cards[index].name} failed: ${error.message}`, 'ERROR')
+        this.log(`❌ Card ${cards[index].name} failed: ${error.message}`, 'ERROR', true)
       }
     })
 
@@ -136,7 +141,7 @@ class SmartBatcher {
     const sources = card.sources || []
     if (sources.length === 0) {
       const error = new Error('No sources found for card')
-      this.log(`Error processing card ${card.name}: ${error.message}`, 'ERROR')
+      this.log(`Error processing card ${card.name}: ${error.message}`, 'ERROR', true)
       throw error
     }
 
@@ -162,7 +167,7 @@ class SmartBatcher {
         await this.refreshSource(card, source)
         refreshedCount++
       } catch (error) {
-        this.log(`Error refreshing source ${source.id} (${source.url}) for card ${card.name}: ${error.message}`, 'ERROR')
+        this.log(`Error refreshing source ${source.id} (${source.url}) for card ${card.name}: ${error.message}`, 'ERROR', true)
         sourceErrors.push(`${source.url}: ${error.message}`)
       }
 
@@ -176,27 +181,20 @@ class SmartBatcher {
     }
 
     if (sourceErrors.length > 0) {
-      this.log(`Card ${card.name} refreshed with partial errors (${refreshedCount}/${sources.length} sources succeeded): ${sourceErrors.join('; ')}`, 'WARN')
+      this.log(`Card ${card.name} refreshed with partial errors (${refreshedCount}/${sources.length} sources succeeded): ${sourceErrors.join('; ')}`, 'WARN', true)
     }
 
     return { success: true, cardId: card.id, cardName: card.name, sourcesRefreshed: refreshedCount, sourcesTotal: sources.length }
   }
 
   async refreshSource(card, source) {
-    this.log(`Refreshing card: ${card.name} source ${source.id} (${source.url})`)
-
-    // Scrape the card data
-    let scrapedData
-    if (source.url.includes('tcgplayer.com')) {
-      scrapedData = await scrapeWithPuppeteer(source.url, source.productId || '')
-    } else if (source.url.includes('pricecharting.com')) {
-      scrapedData = await scrapePriceCharting(source.url)
-    } else {
-      scrapedData = await scrapeWithFallback(source.url)
-    }
+    const parsed = parseCardUrl(source.url)
+    const scrapedData = parsed.sourceType === 'tcgplayer'
+      ? await scrapeTcgplayer(parsed.url, parsed.productId)
+      : await scrapePriceCharting(parsed.url)
 
     if (this.dryRun) {
-      this.log(`DRY_RUN enabled; skipped database update for ${card.name} (${source.url})`)
+      this.log(`DRY_RUN enabled; skipped database update for ${card.name} (${source.url})`, 'INFO', true)
       return
     }
 
@@ -225,7 +223,7 @@ class SmartBatcher {
         where: { id: sourceId },
         data: { lastCheckedAt: new Date() }
       })
-      this.log(`No prices scraped for ${card.name}; preserved existing prices`)
+      this.log(`No prices scraped for ${card.name}; preserved existing prices`, 'INFO', true)
       return
     }
 
@@ -244,7 +242,7 @@ class SmartBatcher {
       data: { lastCheckedAt: new Date() }
     })
 
-    this.log(`Updated ${prices.length} prices for card ${card.name}`)
+    this.log(`Updated ${prices.length} prices for card ${card.name}`, 'INFO', true)
   }
 
   async delay(ms) {
@@ -301,12 +299,12 @@ class SmartBatcher {
       if (totalResults.errors.length > 0) {
         this.log(`\n❌ Errors encountered:`)
         totalResults.errors.forEach(error => {
-          this.log(`  - ${error.cardName}: ${error.error}`, 'ERROR')
+          this.log(`  - ${error.cardName}: ${error.error}`, 'ERROR', true)
         })
       }
 
     } catch (error) {
-      this.log(`💥 Fatal error during refresh: ${error.message}`, 'ERROR')
+      this.log(`💥 Fatal error during refresh: ${error.message}`, 'ERROR', true)
       throw error
     } finally {
       await prisma.$disconnect()
@@ -323,7 +321,7 @@ if (require.main === module) {
       process.exit(0)
     })
     .catch((error) => {
-      console.error('❌ Card refresh failed:', error)
+      console.error('❌ Card refresh failed:', process.env.GITHUB_ACTIONS ? 'Review job configuration' : error)
       process.exit(1)
     })
 }
