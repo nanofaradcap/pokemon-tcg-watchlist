@@ -20,6 +20,18 @@ jobs:
         with:
           node-version: '20'
           cache: npm
+      - name: Preview dependency security updates
+        if: github.ref == 'refs/heads/codex/watchlist-access-controls'
+        run: |
+          review_dir="$(mktemp -d)"
+          cp package.json package-lock.json "$review_dir/"
+          cd "$review_dir"
+          npm audit || true
+          npm uninstall --ignore-scripts --package-lock-only --no-audit @vercel/fun node-fetch @types/redis
+          npm audit fix --ignore-scripts --package-lock-only || true
+          npm audit || true
+          diff -u "$GITHUB_WORKSPACE/package-lock.json" package-lock.json || test $? = 1
+          diff -u "$GITHUB_WORKSPACE/package.json" package.json || test $? = 1
       - run: npm ci
       - run: npm test
       - run: npm run type-check

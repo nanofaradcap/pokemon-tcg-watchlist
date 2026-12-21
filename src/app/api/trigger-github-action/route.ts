@@ -4,7 +4,7 @@ import { checkApiSecret } from '@/lib/api-auth'
 import { checkRateLimit } from '@/lib/rate-limit'
 
 const integer = (min: number, max: number) =>
-  z.union([z.number(), z.string().regex(/^\d+$/)]).pipe(z.coerce.number().int().min(min).max(max))
+  z.union([z.number(), z.string().regex(/^\d+$/)]).transform(value => Number(value)).pipe(z.number().int().min(min).max(max))
 
 const dispatch = z.strictObject({
   batch_size: integer(1, 50).default(10),
