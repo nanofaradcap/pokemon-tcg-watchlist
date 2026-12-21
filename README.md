@@ -22,20 +22,15 @@ A modern web application for tracking Pokémon card prices from TCGplayer and Pr
 ## Getting Started
 
 ### Database Setup
-This project uses PostgreSQL for both development and production environments:
-- **Production**: Neon PostgreSQL (configured via Vercel environment variables)
-- **Development**: Same Neon PostgreSQL database (shared for consistency)
+Use a separate PostgreSQL database for development. Copy `env.example` to `.env.local`, set `DATABASE_URL`, then run `npm ci`.
 
-### Environment Setup
-1. Copy environment variables from Vercel:
-   ```bash
-   vercel env pull .env.local
-   ```
+### Editing and administration
 
-2. Generate Prisma client:
-   ```bash
-   npx prisma generate
-   ```
+Reading watchlists is public. To enable adding and deleting cards across profiles, set `WATCHLIST_EDITOR_KEY` on the server. Choose **Edit watchlist**, enter the editor key, then select **Unlock**. The browser receives a signed HttpOnly cookie for eight hours. **Lock editing** clears it on this browser. Rotating the editor key invalidates all sessions.
+
+For administrative API calls, send `WATCHLIST_ADMIN_KEY` in the `x-api-secret` header over HTTPS. Only trusted API clients need this key. It permits card edits, exports, scraping, refreshes, diagnostic checks and workflow dispatch. Neither query parameters nor an editor session grant administrative access.
+
+Generate each key separately with `openssl rand -hex 32`. Missing keys disable the corresponding access method, including during development. Matching keys disable both. Do not put keys in Git, frontend variables, or URLs. See [deployment](DEPLOYMENT.md) for rotation.
 
 ### Development Server
 First, run the development server:
@@ -59,7 +54,7 @@ npm run build
 
 `npm test` compiles and runs the Node.js regression suite with mocked database and scraper dependencies. It overrides database/cache connection settings and does not require a live database, Redis, or browser. The same checks run on pushes and pull requests.
 
-Redis is optional. Set `REDIS_URL` to enable caching and request limits; without it, the app reads directly from PostgreSQL. Unavailable Redis connections fall back without blocking requests, with a 500 ms limit on cache operations. Request limits also fail open during Redis outages.
+Set `REDIS_URL` for shared request limits and caching. Without a ready Redis connection, reads use PostgreSQL and rate limits apply per server process. Vercel supplies the client IP. Other deployments share one bucket per operation unless a trusted proxy is configured in `requestAddress`.
 
 ## Usage
 

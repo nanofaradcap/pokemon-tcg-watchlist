@@ -46,7 +46,9 @@
    NEXT_PUBLIC_APP_URL=https://cards.chencat.com
    ```
 
-3. **Deploy**:
+3. **Configure access before deploying**. Generate two fresh independent values using `openssl rand -hex 32` twice. Set `WATCHLIST_EDITOR_KEY` for UI edits and `WATCHLIST_ADMIN_KEY` only if administrative API access is needed. Use separate values for each environment. Remove `NEXT_PUBLIC_API_SECRET` and `API_SECRET`. Never reuse an old key. Replace old credentials in any automation and restrict or retire old deployments that still accept them.
+
+4. **Deploy**:
    - Click "Deploy"
    - Wait for the build to complete
 
@@ -80,13 +82,15 @@ npx prisma db push
 ## Step 5: Verify Deployment
 
 1. Visit `https://cards.chencat.com`
-2. Test adding a card
+2. Confirm public browsing works, unlock editing and test adding a card in a preview with a test database
 3. Verify all functionality works
 
 ## Environment Variables Reference
 
 | Variable | Description | Required | Default |
 |----------|-------------|----------|---------|
+| `WATCHLIST_EDITOR_KEY` | Shared key for watchlist editors | For browser edits | Disabled |
+| `WATCHLIST_ADMIN_KEY` | Server-to-server administration | For API clients | Disabled |
 | `DATABASE_URL` | PostgreSQL connection string | Yes | - |
 | `SCRAPE_CONCURRENCY` | Number of concurrent scraping requests | No | 2 |
 | `SCRAPE_TIMEOUT_MS` | Timeout for scraping requests (ms) | No | 12000 |

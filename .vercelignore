@@ -30,3 +30,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Private database snapshots and refresh output
+/backups/
+/logs/

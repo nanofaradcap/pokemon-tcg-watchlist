@@ -54,6 +54,14 @@ describe('CardService', () => {
     await assert.rejects(new CardService().addCard('https://evil.example/tcgplayer.com/product/123/pikachu-58', 'Chen'))
   })
 
+  it('never deletes an unrelated card when membership was absent', async () => {
+    mockTransaction()
+    mock.method(prisma.profile, 'findUnique', async () => ({ id: 'profile-1' }) as never)
+    mock.method(prisma.userCard, 'deleteMany', async () => ({ count: 0 }) as never)
+    // The strict mock throws if cleanup touches any other tables.
+    await new CardService().deleteCard('unrelated', 'Chen')
+  })
+
   it('reads an unknown profile as an empty watchlist without creating it', async () => {
     mock.method(prisma.profile, 'findUnique', async () => null)
     assert.deepEqual(await new CardService().getCardsForProfile('Chen'), [])

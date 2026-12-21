@@ -6,95 +6,44 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { cardService } from '@/lib/card-service'
 import { checkApiSecret } from '@/lib/api-auth'
+import { Profiles } from '@/lib/card-validation'
 
 const RefreshSchema = z.object({
-  cardIds: z.array(z.string()).optional(),
-  profile: z.string(),
+  cardIds: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
+  profile: z.enum(Profiles),
 })
 
-// POST /api/cards/refresh - Refresh card data
 export async function POST(req: NextRequest) {
   const authError = checkApiSecret(req)
   if (authError) return authError
 
+  const parsed = RefreshSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) return NextResponse.json({ error: 'Invalid refresh request' }, { status: 400 })
+
   try {
-    const body = await req.json()
-    const { cardIds, profile } = RefreshSchema.parse(body)
-
-    if (cardIds && cardIds.length > 0) {
-      // Refresh specific cards
-      const results = []
-      for (const cardId of cardIds) {
-        try {
-          const refreshedCard = await cardService.refreshCard(cardId)
-          results.push({ success: true, card: refreshedCard })
-        } catch (error) {
-          console.error(`Error refreshing card ${cardId}:`, error)
-          results.push({ 
-            success: false, 
-            cardId, 
-            error: error instanceof Error ? error.message : 'Unknown error' 
-          })
-        }
-      }
-
-      const successCount = results.filter(r => r.success).length
-      const failureCount = results.filter(r => !r.success).length
-
-      return NextResponse.json({
-        success: true,
-        results,
-        summary: {
-          total: results.length,
-          successful: successCount,
-          failed: failureCount
-        }
-      })
-    } else {
-      // Refresh all cards for profile
-      const cards = await cardService.getCardsForProfile(profile)
-      const results = []
-
-      for (const card of cards) {
-        try {
-          const refreshedCard = await cardService.refreshCard(card.id)
-          results.push({ success: true, card: refreshedCard })
-        } catch (error) {
-          console.error(`Error refreshing card ${card.id}:`, error)
-          results.push({ 
-            success: false, 
-            cardId: card.id, 
-            error: error instanceof Error ? error.message : 'Unknown error' 
-          })
-        }
-      }
-
-      const successCount = results.filter(r => r.success).length
-      const failureCount = results.filter(r => !r.success).length
-
-      return NextResponse.json({
-        success: true,
-        results,
-        summary: {
-          total: results.length,
-          successful: successCount,
-          failed: failureCount
-        }
-      })
-    }
-  } catch (error) {
-    console.error('Error refreshing cards:', error)
-    
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Invalid request data', details: error.issues },
-        { status: 400 }
-      )
+    const { cardIds, profile } = parsed.data
+    const cards = await cardService.getCardsForProfile(profile)
+    const owned = new Set(cards.map(card => card.id))
+    const requested = cardIds ? new Set(cardIds) : owned
+    for (const id of requested) {
+      if (!owned.has(id)) return NextResponse.json({ error: 'Card not in profile' }, { status: 400 })
     }
 
-    return NextResponse.json(
-      { error: 'Failed to refresh cards' },
-      { status: 500 }
-    )
+    const results = []
+    for (const cardId of requested) {
+      try {
+        results.push({ success: true, card: await cardService.refreshCard(cardId) })
+      } catch {
+        results.push({ success: false, cardId, error: 'Failed to refresh card' })
+      }
+    }
+    const successful = results.filter(result => result.success).length
+    return NextResponse.json({
+      success: true,
+      results,
+      summary: { total: results.length, successful, failed: results.length - successful },
+    })
+  } catch {
+    return NextResponse.json({ error: 'Failed to refresh cards' }, { status: 500 })
   }
 }

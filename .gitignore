@@ -58,3 +58,8 @@ test-*.js
 
 # Compiled isolated tests
 /.test-build/
+
+# Private database snapshots and refresh output
+/backups/
+/logs/
+*.log

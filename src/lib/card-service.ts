@@ -471,12 +471,14 @@ export class CardService {
       }
 
       // Remove user relationship
-      await tx.userCard.deleteMany({
+      const removed = await tx.userCard.deleteMany({
         where: {
           userId: profile.id,
           cardId: cardId
         }
       })
+
+      if (removed.count === 0) return
 
       // Check if other users have this card
       const hasOtherUsers = await tx.userCard.findFirst({
@@ -848,7 +850,7 @@ export class CardService {
       try {
         return { ...source, url: parseCardUrl(source.url).url }
       } catch {
-        return source
+        return { ...source, url: '' }
       }
     }) }
     const consolidatedPricing = this.consolidatePricing(card.sources)

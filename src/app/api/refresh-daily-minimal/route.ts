@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       { 
         success: false, 
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: 'Failed to count cards',
         duration: `${duration}ms`,
         timestamp: new Date().toISOString()
       },

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { checkRateLimit, requestAddress } from '@/lib/rate-limit'
 import { parseCardUrl } from '@/lib/card-url'
 
 export const runtime = 'nodejs'
@@ -34,9 +34,7 @@ function extractPriceChartingImageUrl(html: string): string | null {
 
 export async function GET(req: NextRequest) {
   try {
-    const ip = (req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim()
-      || req.headers.get('x-real-ip')
-      || 'unknown'
+    const ip = requestAddress(req)
     if (!(await checkRateLimit('pricecharting', ip, 30))) {
       return NextResponse.json(
         { error: 'Rate limit exceeded. Please try again later.' },

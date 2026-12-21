@@ -5,10 +5,10 @@ export const revalidate = 0 // Disable Next.js route cache
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { cardService } from '@/lib/card-service'
-import { checkApiSecret } from '@/lib/api-auth'
-import { cardUrlSchema } from '@/lib/card-validation'
+import { checkCardWrite } from '@/lib/api-auth'
+import { checkRateLimit, requestAddress } from '@/lib/rate-limit'
+import { cardUrlSchema, Profiles } from '@/lib/card-validation'
 
-const Profiles = ['Chen', 'Tiff', 'Pho', 'Ying', 'Son', 'Candice', 'Claude', 'Rachel', 'Roxanne', 'Connor'] as const
 type Profile = typeof Profiles[number]
 
 const AddCardSchema = z.object({
@@ -34,10 +34,7 @@ export async function GET(req: NextRequest) {
   } catch (error) {
     console.error('Error fetching cards:', error)
     return NextResponse.json(
-      { 
-        error: 'Failed to fetch cards',
-        ...(process.env.NODE_ENV === 'development' && { details: error instanceof Error ? error.message : 'Unknown error' })
-      },
+      { error: 'Failed to fetch cards' },
       { status: 500 }
     )
   }
@@ -45,17 +42,19 @@ export async function GET(req: NextRequest) {
 
 // POST /api/cards - Add a new card
 export async function POST(req: NextRequest) {
-  const authError = checkApiSecret(req)
+  const authError = checkCardWrite(req)
   if (authError) return authError
 
   try {
+    if (!(await checkRateLimit('add-card', requestAddress(req), 15))) {
+      return NextResponse.json({ error: 'Too many requests. Try again in a minute.' }, { status: 429 })
+    }
     const body = await req.json()
     const { url, profile } = AddCardSchema.parse(body)
 
     const card = await cardService.addCard(url, profile)
     return NextResponse.json(card)
   } catch (error) {
-    console.error('Error adding card:', error)
     if (error instanceof SyntaxError) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
@@ -67,14 +66,9 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    console.error('Error adding card')
     return NextResponse.json(
-      { 
-        error: 'Failed to add card',
-        ...(process.env.NODE_ENV === 'development' && { 
-          details: error instanceof Error ? error.message : 'Unknown error',
-          stack: error instanceof Error ? error.stack : undefined
-        })
-      },
+      { error: 'Failed to add card' },
       { status: 500 }
     )
   }
@@ -83,7 +77,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE /api/cards - Delete a card
 export async function DELETE(req: NextRequest) {
-  const authError = checkApiSecret(req)
+  const authError = checkCardWrite(req)
   if (authError) return authError
 
   try {

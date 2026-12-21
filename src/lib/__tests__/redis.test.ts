@@ -1,7 +1,7 @@
 import { afterEach, describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import * as cache from '../redis'
-import { checkRateLimit } from '../rate-limit'
+import { checkRateLimit, requestAddress } from '../rate-limit'
 
 const originalRedis = cache.redis
 function useClient(client: unknown) {
@@ -61,6 +61,20 @@ describe('rate limiting', () => {
     assert.equal(await checkRateLimit('scrape', '127.0.0.1', 2), true)
     assert.equal(await checkRateLimit('scrape', '127.0.0.1', 2), false)
     assert.match(incrementKey, /^ratelimit:scrape:127\.0\.0\.1:\d+$/)
+  })
+
+  it('limits locally without Redis and resets each minute', async () => {
+    mock.method(Date, 'now', () => 120000)
+    assert.equal(await checkRateLimit('editor', 'shared', 1), true)
+    assert.equal(await checkRateLimit('editor', 'shared', 1), false)
+    assert.equal(await checkRateLimit('scrape', 'shared', 1), true)
+    mock.method(Date, 'now', () => 180000)
+    assert.equal(await checkRateLimit('editor', 'shared', 1), true)
+  })
+
+  it('does not use client-provided forwarding chains as rate limit keys', () => {
+    const req = new Request('https://watchlist.test', { headers: { 'x-forwarded-for': '127.0.0.1, 10.0.0.1' } })
+    assert.equal(requestAddress(req), 'shared')
   })
 
   it('keeps the endpoint available when Redis fails', async () => {

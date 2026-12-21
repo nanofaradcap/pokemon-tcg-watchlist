@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { csvCell } from '@/lib/csv'
 import { prisma } from '@/lib/prisma'
 import { checkApiSecret } from '@/lib/api-auth'
 
@@ -65,12 +66,13 @@ export async function GET(req: NextRequest) {
 
     // Combine headers and rows
     const csvContent = [headers, ...rows]
-      .map(row => row.map(field => `"${String(field).replace(/"/g, '""')}"`).join(','))
+      .map(row => row.map(csvCell).join(','))
       .join('\n')
 
     return new NextResponse(csvContent, {
       headers: {
-        'Content-Type': 'text/csv',
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': 'attachment; filename="pokemon-cards.csv"'
       }
     })

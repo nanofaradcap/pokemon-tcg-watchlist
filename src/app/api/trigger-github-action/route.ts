@@ -1,171 +1,52 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 import { checkApiSecret } from '@/lib/api-auth'
+import { checkRateLimit } from '@/lib/rate-limit'
 
-const DEFAULT_BATCH_SIZE = 10
-const DEFAULT_DELAY_MINUTES = 2
-const DEFAULT_DRY_RUN = false
-const DEFAULT_MAX_CARDS = ''
+const integer = (min: number, max: number) =>
+  z.union([z.number(), z.string().regex(/^\d+$/)]).pipe(z.coerce.number().int().min(min).max(max))
 
-export async function GET(req: NextRequest) {
-  const authError = checkApiSecret(req)
-  if (authError) return authError
-
-  try {
-    console.log('🔄 Triggering GitHub Action for card refresh...')
-    
-    // GitHub API endpoint to trigger workflow
-    const githubToken = process.env.GITHUB_TOKEN
-    const repoOwner = 'nanofaradcap' // Replace with your GitHub username
-    const repoName = 'pokemon-tcg-watchlist'
-    const workflowId = 'daily-refresh.yml'
-    
-    if (!githubToken) {
-      console.error('❌ GITHUB_TOKEN environment variable not set')
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'GitHub token not configured',
-          message: 'Please set GITHUB_TOKEN environment variable in Vercel'
-        },
-        { status: 500 }
-      )
-    }
-
-    const response = await fetch(
-      `https://api.github.com/repos/${repoOwner}/${repoName}/actions/workflows/${workflowId}/dispatches`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `token ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'User-Agent': 'pokemon-tcg-watchlist'
-        },
-        body: JSON.stringify({
-          ref: 'main', // Branch to run on
-          inputs: {
-            batch_size: DEFAULT_BATCH_SIZE.toString(),
-            delay_minutes: DEFAULT_DELAY_MINUTES.toString(),
-            dry_run: DEFAULT_DRY_RUN.toString(),
-            max_cards: DEFAULT_MAX_CARDS
-          }
-        })
-      }
-    )
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      console.error('❌ Failed to trigger GitHub Action:', response.status, errorText)
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Failed to trigger GitHub Action',
-          details: errorText,
-          status: response.status
-        },
-        { status: 500 }
-      )
-    }
-
-    console.log('✅ GitHub Action triggered successfully')
-    return NextResponse.json({
-      success: true,
-      message: 'GitHub Action triggered successfully',
-      workflow: 'weekly-card-refresh',
-      repository: `${repoOwner}/${repoName}`,
-      timestamp: new Date().toISOString(),
-      note: 'Check GitHub Actions tab to monitor progress'
-    })
-
-  } catch (error) {
-    console.error('❌ Error triggering GitHub Action:', error)
-    return NextResponse.json(
-      { 
-        success: false, 
-        error: error instanceof Error ? error.message : 'Unknown error',
-        timestamp: new Date().toISOString()
-      },
-      { status: 500 }
-    )
-  }
-}
+const dispatch = z.strictObject({
+  batch_size: integer(1, 50).default(10),
+  delay_minutes: integer(1, 60).default(2),
+  dry_run: z.union([z.boolean(), z.enum(['true', 'false'])]).default(false),
+  max_cards: z.union([z.literal(''), integer(1, 10000)]).default(''),
+})
 
 export async function POST(req: NextRequest) {
   const authError = checkApiSecret(req)
   if (authError) return authError
 
-  try {
-    const body = await req.json()
-    const { batch_size, delay_minutes, dry_run, max_cards } = body
-    
-    console.log('🔄 Triggering GitHub Action with custom parameters...')
-    
-    const githubToken = process.env.GITHUB_TOKEN
-    const repoOwner = 'nanofaradcap'
-    const repoName = 'pokemon-tcg-watchlist'
-    const workflowId = 'daily-refresh.yml'
-    
-    if (!githubToken) {
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'GitHub token not configured'
-        },
-        { status: 500 }
-      )
-    }
+  const input = dispatch.safeParse(await req.json().catch(() => null))
+  if (!input.success) return NextResponse.json({ error: 'Invalid workflow parameters' }, { status: 400 })
 
+  const token = process.env.GITHUB_TOKEN
+  if (!token) return NextResponse.json({ error: 'Dispatch unavailable' }, { status: 503 })
+  if (!(await checkRateLimit('dispatch', 'global', 2))) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  }
+
+  const inputs = Object.fromEntries(Object.entries(input.data).map(([key, value]) => [key, String(value)]))
+  try {
     const response = await fetch(
-      `https://api.github.com/repos/${repoOwner}/${repoName}/actions/workflows/${workflowId}/dispatches`,
+      'https://api.github.com/repos/nanofaradcap/pokemon-tcg-watchlist/actions/workflows/daily-refresh.yml/dispatches',
       {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
         headers: {
-          'Authorization': `token ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'User-Agent': 'pokemon-tcg-watchlist'
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'pokemon-tcg-watchlist',
         },
-        body: JSON.stringify({
-          ref: 'main',
-          inputs: {
-            batch_size: batch_size?.toString() || DEFAULT_BATCH_SIZE.toString(),
-            delay_minutes: delay_minutes?.toString() || DEFAULT_DELAY_MINUTES.toString(),
-            dry_run: dry_run?.toString() || DEFAULT_DRY_RUN.toString(),
-            max_cards: max_cards?.toString() || DEFAULT_MAX_CARDS
-          }
-        })
-      }
-    )
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Failed to trigger GitHub Action',
-          details: errorText
-        },
-        { status: 500 }
-      )
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: 'GitHub Action triggered with custom parameters',
-      parameters: {
-        batch_size: batch_size || DEFAULT_BATCH_SIZE,
-        delay_minutes: delay_minutes || DEFAULT_DELAY_MINUTES,
-        dry_run: dry_run || DEFAULT_DRY_RUN,
-        max_cards: max_cards || DEFAULT_MAX_CARDS
+        body: JSON.stringify({ ref: 'main', inputs }),
       },
-      timestamp: new Date().toISOString()
-    })
-
-  } catch (error) {
-    return NextResponse.json(
-      { 
-        success: false, 
-        error: error instanceof Error ? error.message : 'Unknown error'
-      },
-      { status: 500 }
     )
+    if (response.ok) return NextResponse.json({ success: true, parameters: input.data })
+    console.error('Workflow dispatch failed:', response.status)
+  } catch {
+    console.error('Workflow dispatch unavailable')
   }
+  return NextResponse.json({ success: false, error: 'Workflow dispatch failed' }, { status: 502 })
 }

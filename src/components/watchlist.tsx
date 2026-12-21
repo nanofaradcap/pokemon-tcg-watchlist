@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { RefreshCw, Plus, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react'
+import { EditorAccess, editorHeaders } from './editor-access'
+import { parseCardUrl } from '@/lib/card-url'
 import { CardImage } from './card-image'
 import { WatchlistSkeleton } from '@/components/skeleton-loading'
 import { getProfilePreference, setProfile as saveProfileToStorage } from '@/lib/profile-storage'
@@ -39,18 +41,6 @@ interface CardRow {
   mergedSources?: string[]
 }
 
-// Shared secret echoed back on mutating requests so the API's checkApiSecret()
-// (src/lib/api-auth.ts) has something to check against.
-//
-// NOTE: this is a NEXT_PUBLIC_ var, so it ships in the browser JS bundle — anyone
-// can read it out of devtools. It is NOT a real security boundary against a
-// determined attacker; it only stops trivial/naive scripted abuse of these
-// endpoints. TODO: replace with real session/cookie-based auth (e.g. a login)
-// for genuine protection of the mutating card endpoints.
-const API_SECRET_HEADERS: Record<string, string> = process.env.NEXT_PUBLIC_API_SECRET
-  ? { 'x-api-secret': process.env.NEXT_PUBLIC_API_SECRET }
-  : {}
-
 const defaultProfiles = ['Chen', 'Tiff', 'Pho', 'Ying'] as const
 
 interface WatchlistProps {
@@ -59,7 +49,7 @@ interface WatchlistProps {
 
 function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly string[] }) {
   const [url, setUrl] = useState('')
-  const [isAdding, setIsAdding] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [sortKey, setSortKey] = useState<'name' | 'marketPrice'>('name')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   // Initialize profile from localStorage/cookies immediately to avoid mismatch
@@ -137,9 +127,13 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
     mutationFn: async (url: string) => {
       const response = await fetch('/api/cards', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...API_SECRET_HEADERS },
+        headers: { 'Content-Type': 'application/json', ...editorHeaders },
         body: JSON.stringify({ url, profile }),
       })
+      if (response.status === 401) {
+        setEditing(false)
+        throw new Error('Editing expired. Unlock the watchlist again.')
+      }
       if (!response.ok) {
         const error = await response.json()
         // Include details if available (especially in development)
@@ -163,10 +157,14 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
   // Delete card mutation
   const deleteCardMutation = useMutation({
     mutationFn: async (id: string) => {
-      const response = await fetch(`/api/cards?id=${id}&profile=${profile}`, {
+      const response = await fetch(`/api/cards?${new URLSearchParams({ id, profile })}`, {
         method: 'DELETE',
-        headers: { ...API_SECRET_HEADERS },
+        headers: { ...editorHeaders },
       })
+      if (response.status === 401) {
+        setEditing(false)
+        throw new Error('Editing expired. Unlock the watchlist again.')
+      }
       if (!response.ok) {
         const error = await response.json()
         throw new Error(error.error || 'Failed to delete card')
@@ -183,16 +181,11 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
   })
 
 
-  const handleAddCard = async (e: React.FormEvent) => {
+  const handleAddCard = (e: React.FormEvent) => {
     e.preventDefault()
     if (!url.trim()) return
 
-    setIsAdding(true)
-    try {
-      await addCardMutation.mutateAsync(url)
-    } finally {
-      setIsAdding(false)
-    }
+    addCardMutation.mutate(url)
   }
 
   const handleDeleteCard = (id: string) => {
@@ -280,25 +273,13 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
     let tcgUrl: string | undefined
     let priceChartingUrl: string | undefined
 
-    if (card.isMerged && card.mergedUrls && card.mergedUrls.length > 1) {
-      // For merged cards, find the appropriate URLs
-      card.mergedUrls.forEach((url) => {
-        if (url && typeof url === 'string') {
-          if (url.includes('tcgplayer.com')) {
-            tcgUrl = url
-          } else if (url.includes('pricecharting.com')) {
-            priceChartingUrl = url
-          }
-        }
-      })
-    } else {
-      // For single source cards, determine which URL it is
-      if (card.url && typeof card.url === 'string') {
-        if (card.url.includes('tcgplayer.com')) {
-          tcgUrl = card.url
-        } else if (card.url.includes('pricecharting.com')) {
-          priceChartingUrl = card.url
-        }
+    for (const url of [card.url, ...(card.mergedUrls ?? [])]) {
+      try {
+        const source = parseCardUrl(url)
+        if (source.sourceType === 'tcgplayer') tcgUrl = source.url
+        else priceChartingUrl = source.url
+      } catch {
+        // Ignore malformed legacy or cached links.
       }
     }
 
@@ -348,7 +329,7 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
                 </a>
               </Button>
             ) : null}
-            <DropdownMenu>
+            {editing && <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="sm" className="h-8 w-8 md:h-9 md:w-auto md:px-3 p-0" title="More actions">
                   <MoreHorizontal className="h-4 w-4 md:mr-2" />
@@ -365,7 +346,7 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
                   Delete
                 </DropdownMenuItem>
               </DropdownMenuContent>
-            </DropdownMenu>
+            </DropdownMenu>}
           </div>
         </div>
       </div>
@@ -454,27 +435,27 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
     <div className="space-y-6">
       {/* Add Card Form */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-        {/* Profile pills moved to page header */}
-
-        <form onSubmit={handleAddCard} className="flex-1 flex gap-2">
-          <Input
-            type="url"
-            placeholder="Paste TCGplayer or PriceCharting URL here..."
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            className="flex-1"
-            disabled={isAdding}
-          />
-          <Button type="submit" disabled={isAdding || !url.trim()}>
-            {isAdding ? (
-              <RefreshCw className="h-4 w-4 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-            Add Card
-          </Button>
-        </form>
-        
+        {editing && (
+          <form onSubmit={handleAddCard} className="flex-1 flex gap-2">
+            <Input
+              type="url"
+              placeholder="Paste TCGplayer or PriceCharting URL here..."
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              className="flex-1"
+              disabled={addCardMutation.isPending}
+            />
+            <Button type="submit" disabled={addCardMutation.isPending || !url.trim()}>
+              {addCardMutation.isPending ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+              Add Card
+            </Button>
+          </form>
+        )}
+        <EditorAccess editing={editing} onChange={setEditing} />
       </div>
 
       <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
@@ -516,7 +497,7 @@ function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly 
         <div className="text-center py-12 border rounded-lg">
           <p className="text-muted-foreground">No cards in your watchlist yet.</p>
           <p className="text-sm text-muted-foreground mt-1">
-            Add a TCGplayer or PriceCharting URL above to get started.
+            {editing ? 'Add a TCGplayer or PriceCharting URL above to get started.' : 'Unlock editing to add a card.'}
           </p>
         </div>
       ) : (
