@@ -1,94 +1,54 @@
-/**
- * Utility functions for managing profile preference across localStorage and cookies
- * This ensures server-side rendering can access the user's profile preference
- */
+export const profiles = {
+  home: ['Chen', 'Tiff', 'Pho', 'Ying'],
+  work: ['Tiff', 'Candice', 'Rachel', 'Roxanne', 'Connor'],
+} as const
 
-const PROFILE_STORAGE_KEY = 'watchlist:profile'
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 365 // 1 year
+export type ListScope = keyof typeof profiles
+export const profileKeys = { home: 'watchlist:profile', work: 'watchlist:work:profile' }
 
-/**
- * Get profile from localStorage (client-side only)
- */
-export function getProfileFromStorage(): string | null {
-  if (typeof window === 'undefined') return null
+export function validProfile(scope: ListScope, value?: string | null): string | undefined {
+  if (!value) return
   try {
-    return window.localStorage.getItem(PROFILE_STORAGE_KEY)
+    const decoded = decodeURIComponent(value)
+    return profiles[scope].find((profile) => profile === decoded)
   } catch {
-    // localStorage might be disabled or full
-    return null
+    return undefined
   }
 }
 
-/**
- * Get profile from cookies (works client-side and server-side)
- */
-export function getProfileFromCookie(cookieString?: string): string | null {
-  const cookies = cookieString || (typeof document !== 'undefined' ? document.cookie : '')
-  if (!cookies) return null
-
-  // Properly parse cookies - handle values that might contain '='
-  const parts = cookies.split(';')
-  for (const part of parts) {
-    const trimmed = part.trim()
-    if (trimmed.startsWith(`${PROFILE_STORAGE_KEY}=`)) {
-      // Extract value after the '=' - this handles values with '=' in them
-      return trimmed.substring(PROFILE_STORAGE_KEY.length + 1)
-    }
-  }
-  return null
-}
-
-/**
- * Set profile in both localStorage and cookies
- */
-export function setProfile(profile: string): void {
-  if (typeof window === 'undefined') return
-
+function readPreference(scope: ListScope, key: string) {
   try {
-    // Store in localStorage
-    window.localStorage.setItem(PROFILE_STORAGE_KEY, profile)
+    const stored = validProfile(scope, window.localStorage.getItem(key))
+    if (stored) return stored
   } catch {
-    // localStorage might be disabled or full - continue anyway
+    // Storage and cookies may be blocked independently.
   }
-
   try {
-    // Store in cookie (URL encode to handle special characters)
-    const encoded = encodeURIComponent(profile)
-    document.cookie = `${PROFILE_STORAGE_KEY}=${encoded}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`
+    const cookie = document.cookie.split(';').map((part) => part.trim())
+      .find((part) => part.startsWith(key + '='))
+    return validProfile(scope, cookie?.slice(key.length + 1))
   } catch {
-    // Cookie setting might fail - continue anyway
+    return undefined
   }
 }
 
-/**
- * Get profile preference, checking localStorage first, then cookies
- * Validates that the profile exists in the allowed profiles list
- */
-export function getProfilePreference(
-  allowedProfiles: readonly string[],
-  cookieString?: string
-): string {
-  // Try localStorage first (client-side only)
-  let profile = getProfileFromStorage()
-  
-  // Fallback to cookies if localStorage doesn't have it
-  if (!profile) {
-    profile = getProfileFromCookie(cookieString)
-  }
-
-  // Validate profile is in allowed list
-  if (profile && allowedProfiles.includes(profile)) {
-    // Sync cookie if we got it from localStorage but cookie might be missing
-    if (typeof window !== 'undefined' && profile === getProfileFromStorage()) {
-      const cookieValue = getProfileFromCookie()
-      if (cookieValue !== profile) {
-        setProfile(profile) // This will sync both storage mechanisms
-      }
-    }
-    return profile
-  }
-
-  // Return first profile as default
-  return allowedProfiles[0]
+export function getProfilePreference(scope: ListScope): string {
+  const saved = readPreference(scope, profileKeys[scope])
+  // Older versions used one key for both pages. Migrate an existing work selection once.
+  const legacy = !saved && scope === 'work' ? readPreference(scope, profileKeys.home) : undefined
+  return saved ?? legacy ?? profiles[scope][0]
 }
 
+export function setProfile(scope: ListScope, profile: string) {
+  const key = profileKeys[scope]
+  try {
+    window.localStorage.setItem(key, profile)
+  } catch {
+    // Still try the cookie so the server can prefetch the selected list.
+  }
+  try {
+    document.cookie = `${key}=${encodeURIComponent(profile)}; path=/; max-age=31536000; SameSite=Lax`
+  } catch {
+    // The selection is usable in memory even with all storage disabled.
+  }
+}
