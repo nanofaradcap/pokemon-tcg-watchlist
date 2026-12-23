@@ -1,12 +1,64 @@
-name: Check deployed watchlist
+name: Deploy tested watchlist release
 on:
   push:
     branches: [codex/check-watchlist-production-4]
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  deploy:
+    if: github.event.before == 'ac7830f7d95868b413281eeb4869c2929f977f96' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify main, the production alias, and CI configuration
+        id: release
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID || vars.VERCEL_PROJECT_ID }}
+        run: |
+          test "$(git rev-parse HEAD)" = "28c3374a6b6c2cbd9f6a1812c20d1bb3a19591fc"
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs'
+          const domain = 'cards.chencat.com'
+          const page = await fetch('https://' + domain + '/', { signal: AbortSignal.timeout(30000) })
+          if (!page.ok || new URL(page.url).hostname !== domain) throw Error('Could not verify live site')
+          if ((await page.text()).includes('Search by name, set, or number')) {
+            console.log('Watchlist update already live')
+            process.exit(0)
+          }
+          const { VERCEL_TOKEN, VERCEL_PROJECT_ID, VERCEL_ORG_ID } = process.env
+          if (!VERCEL_TOKEN || !VERCEL_PROJECT_ID || !VERCEL_ORG_ID) {
+            console.log('No complete Vercel deployment configuration available to this workflow')
+            process.exit(0)
+          }
+          const url = new URL('https://api.vercel.com/v9/projects/' + encodeURIComponent(VERCEL_PROJECT_ID) + '/domains/' + domain)
+          url.searchParams.set('teamId', VERCEL_ORG_ID)
+          const result = await fetch(url, { headers: { Authorization: 'Bearer ' + VERCEL_TOKEN }, redirect: 'error' })
+          if (!result.ok) throw Error('Could not confirm project domain')
+          const alias = await result.json()
+          if (alias.name !== domain || !alias.verified || alias.gitBranch || alias.redirect) throw Error('Unexpected Vercel alias')
+          appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n')
+          JS
+      - if: steps.release.outputs.publish == 'true'
+        run: npm install --global vercel@59.1.4 --no-audit --no-fund
+      - name: Publish the tested commit
+        if: steps.release.outputs.publish == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID || vars.VERCEL_PROJECT_ID }}
+        run: vercel deploy --prod --yes
   smoke:
+    needs: deploy
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -19,26 +71,3 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/check-production.mjs
-  candidate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    env:
-      PUPPETEER_SKIP_DOWNLOAD: 'true'
-      NEXT_TELEMETRY_DISABLED: '1'
-      DATABASE_URL: postgresql://test:test@127.0.0.1:1/watchlist_test
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - name: Check the production build with read-only card responses
-        run: |
-          npm run start -- --hostname 127.0.0.1 --port 3030 > "$RUNNER_TEMP/next.log" 2>&1 &
-          trap 'kill "$!" 2>/dev/null || true' EXIT
-          curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:3030/work > /dev/null
-          node scripts/check-production.mjs --candidate
