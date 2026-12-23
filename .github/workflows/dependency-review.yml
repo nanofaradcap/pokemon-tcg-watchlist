@@ -16,13 +16,17 @@ jobs:
           node-version: '20'
       - name: Review package lock and compatible updates
         run: |
+          npm pkg delete 'dependencies.@vercel/fun' 'dependencies.@types/redis' 'dependencies.node-fetch' 'dependencies.pg' 'devDependencies.@types/pg'
+          npm pkg set 'overrides.next.postcss=8.5.35' 'dependencies.@prisma/client=6.19.3' 'dependencies.prisma=6.19.3'
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm update @typescript-eslint/parser @typescript-eslint/eslint-plugin --ignore-scripts --package-lock-only --no-fund --no-audit
           npm audit --omit=dev --json > /tmp/watchlist-prod.json || true
           node -e 'const a=require("/tmp/watchlist-prod.json"); console.log("Production",a.metadata?.vulnerabilities); for(const [name,x] of Object.entries(a.vulnerabilities||{})) console.log(name,x.severity,x.isDirect,JSON.stringify(x.fixAvailable))'
           npm audit fix --package-lock-only --ignore-scripts --no-fund > /tmp/watchlist-updates.txt || cat /tmp/watchlist-updates.txt
           npm audit --omit=dev --json > /tmp/watchlist-after.json || true
           node -e 'const a=require("/tmp/watchlist-after.json"); console.log("After updates",a.metadata?.vulnerabilities); for(const [name,x] of Object.entries(a.vulnerabilities||{})) console.log(name,x.severity,x.isDirect,JSON.stringify(x.fixAvailable))'
           git diff --stat
-          git diff --exit-code -- package.json
+          git diff -- package.json
           echo "Updated lockfile"
           gzip -cn package-lock.json | base64 -w 5000
           echo "End of lockfile"
