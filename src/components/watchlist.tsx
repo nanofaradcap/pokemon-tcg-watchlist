@@ -1,537 +1,220 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Plus, RefreshCw, Search } from 'lucide-react'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { RefreshCw, Plus, MoreHorizontal, Trash2, ExternalLink } from 'lucide-react'
-import { CardImage } from './card-image'
-import { WatchlistSkeleton } from '@/components/skeleton-loading'
-import { getProfilePreference, setProfile as saveProfileToStorage } from '@/lib/profile-storage'
-import { buildTcgplayerAffiliateUrl, TCGPLAYER_AFFILIATE_DISCLOSURE } from '@/lib/affiliate-links'
+import { TCGPLAYER_AFFILIATE_DISCLOSURE } from '../lib/affiliate-links'
+import { parseCardUrl } from '../lib/card-url'
+import { selectCards, type CardSort, type WatchlistCard } from '../lib/watchlist'
+import { CardItem } from './card-item'
+import { cardGridClass, WatchlistSkeleton } from './skeleton-loading'
+import { Button } from './ui/button'
+import { Input } from './ui/input'
 
-interface CardRow {
-  id: string
-  url: string
-  productId?: string
-  name: string
-  setDisplay?: string
-  No?: string
-  rarity?: string
-  imageUrl?: string
-  marketPrice?: number
-  currency: string
-  // PriceCharting prices
-  ungradedPrice?: number
-  grade7Price?: number
-  grade8Price?: number
-  grade9Price?: number
-  grade95Price?: number
-  grade10Price?: number
-  lastCheckedAt?: string
-  createdAt: string
-  updatedAt: string
-  // Merged card fields
-  isMerged?: boolean
-  mergedUrls?: string[]
-  mergedSources?: string[]
-}
-
-// Shared secret echoed back on mutating requests so the API's checkApiSecret()
-// (src/lib/api-auth.ts) has something to check against.
-//
-// NOTE: this is a NEXT_PUBLIC_ var, so it ships in the browser JS bundle — anyone
-// can read it out of devtools. It is NOT a real security boundary against a
-// determined attacker; it only stops trivial/naive scripted abuse of these
-// endpoints. TODO: replace with real session/cookie-based auth (e.g. a login)
-// for genuine protection of the mutating card endpoints.
+// This public header preserves the existing API contract. It is not user authentication.
 const API_SECRET_HEADERS: Record<string, string> = process.env.NEXT_PUBLIC_API_SECRET
   ? { 'x-api-secret': process.env.NEXT_PUBLIC_API_SECRET }
   : {}
 
-const defaultProfiles = ['Chen', 'Tiff', 'Pho', 'Ying'] as const
-
-interface WatchlistProps {
-  profiles?: readonly string[]
+async function requestCards(path: string, options: RequestInit, fallback: string) {
+  const response = await fetch(path, options)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    const detail = Array.isArray(body?.details) ? body.details[0]?.message : body?.details
+    throw new Error(detail || body?.error || fallback)
+  }
+  return response.json()
 }
 
-function WatchlistContent({ profiles = defaultProfiles }: { profiles?: readonly string[] }) {
+function AddCardForm({ profile, onAdded }: { profile: string; onAdded: () => void }) {
   const [url, setUrl] = useState('')
-  const [isAdding, setIsAdding] = useState(false)
-  const [sortKey, setSortKey] = useState<'name' | 'marketPrice'>('name')
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
-  // Initialize profile from localStorage/cookies immediately to avoid mismatch
-  const [profile, setProfileState] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return getProfilePreference(profiles)
-    }
-    return profiles[0]
-  })
-
-  // Wrapper to sync storage when profile changes
-  const updateProfile = (newProfile: string) => {
-    setProfileState(newProfile)
-    if (typeof window !== 'undefined') {
-      saveProfileToStorage(newProfile) // Sync both localStorage and cookies
-    }
-  }
-  const queryClient = useQueryClient()
-
-  // Handle profile changes from ProfilePills component
-  useEffect(() => {
-    const onProfileChange = (e: Event) => {
-      const detail = (e as CustomEvent).detail
-      if (detail && profiles.includes(detail)) {
-        updateProfile(detail)
-        // Invalidate and immediately refetch for the new profile
-        queryClient.invalidateQueries({ queryKey: ['cards'] })
-        queryClient.refetchQueries({ queryKey: ['cards', detail] })
-      }
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('watchlist:profile-change', onProfileChange as EventListener)
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('watchlist:profile-change', onProfileChange as EventListener)
-      }
-    }
-  }, [profiles, queryClient])
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      saveProfileToStorage(profile) // Sync both localStorage and cookies
-    }
-  }, [profile])
-
-  // Fetch cards - now supports SSR with initial data hydration
-  const { data: cards = [], isLoading, error, isError } = useQuery<CardRow[]>({
-    queryKey: ['cards', profile],
-    queryFn: async () => {
-      const response = await fetch(`/api/cards?profile=${encodeURIComponent(profile)}`, {
-        cache: 'no-store', // Disable Next.js fetch cache
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache',
-        },
-      })
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ error: 'Unknown error' }))
-        throw new Error(errorData.error || 'Failed to fetch cards')
-      }
-      return response.json()
-    },
-    retry: 1,
-    // Ensure we refetch when profile changes
-    enabled: !!profile,
-    // refetchOnMount respects staleTime - if data is fresh (< 30s), it won't refetch
-    // This prevents the flash of old content when we have fresh dehydrated state
-    // Data will still refetch in the background if stale, but won't show loading state
-    refetchOnMount: true,
-  })
-
-  // Add card mutation
-  const addCardMutation = useMutation({
-    mutationFn: async (url: string) => {
-      const response = await fetch('/api/cards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...API_SECRET_HEADERS },
-        body: JSON.stringify({ url, profile }),
-      })
-      if (!response.ok) {
-        const error = await response.json()
-        // Include details if available (especially in development)
-        const errorMessage = error.details 
-          ? `${error.error}: ${error.details}` 
-          : error.error || 'Failed to add card'
-        throw new Error(errorMessage)
-      }
-      return response.json()
-    },
+  const [error, setError] = useState('')
+  const client = useQueryClient()
+  const add = useMutation({
+    mutationFn: (url: string) => requestCards('/api/cards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...API_SECRET_HEADERS },
+      body: JSON.stringify({ url, profile }),
+    }, 'Failed to add card'),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['cards', profile] })
+      void client.invalidateQueries({ queryKey: ['cards', profile] })
       setUrl('')
-      toast.success('Card added successfully')
+      onAdded()
+      toast.success(`Card added to ${profile}’s watchlist`)
     },
-    onError: (error: Error) => {
-      toast.error(error.message)
-    },
+    onError: (error: Error) => setError(error.message),
   })
 
-  // Delete card mutation
-  const deleteCardMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const response = await fetch(`/api/cards?id=${id}&profile=${profile}`, {
-        method: 'DELETE',
-        headers: { ...API_SECRET_HEADERS },
-      })
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to delete card')
-      }
-      return response.json()
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['cards', profile] })
-      toast.success('Card deleted successfully')
-    },
-    onError: (error: Error) => {
-      toast.error(error.message)
-    },
-  })
-
-
-  const handleAddCard = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!url.trim()) return
-
-    setIsAdding(true)
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    if (!url.trim() || add.isPending) return
     try {
-      await addCardMutation.mutateAsync(url)
-    } finally {
-      setIsAdding(false)
+      parseCardUrl(url)
+    } catch {
+      setError('Use an HTTPS link to a TCGplayer product or a PriceCharting card.')
+      return
     }
-  }
-
-  const handleDeleteCard = (id: string) => {
-    if (confirm('Are you sure you want to delete this card?')) {
-      deleteCardMutation.mutate(id)
-    }
-  }
-
-  function formatLastUpdated(dateStr?: string): string {
-    if (!dateStr) return 'not yet synced'
-    const diff = Date.now() - new Date(dateStr).getTime()
-    const mins = Math.floor(diff / 60000)
-    if (mins < 1) return 'just now'
-    if (mins < 60) return `${mins}m ago`
-    const hrs = Math.floor(mins / 60)
-    if (hrs < 24) return `${hrs}h ago`
-    const days = Math.floor(hrs / 24)
-    if (days < 7) return `${days}d ago`
-    return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  }
-
-
-  const formatPrice = (price?: number) => {
-    if (price === null || price === undefined) return '—'
-    return `$${price.toFixed(2)}`
-  }
-  // Price display component for prominent pricing
-  const PriceDisplay = ({ card, tcgUrl, priceChartingUrl }: { card: CardRow; tcgUrl?: string; priceChartingUrl?: string }) => {
-    const affiliateTcgUrl = buildTcgplayerAffiliateUrl(tcgUrl)
-
-    const PriceLink = ({ label, price, url, sponsored = false }: { label: string; price?: number; url?: string; sponsored?: boolean }) => {
-      const priceText = formatPrice(price)
-      if (url && price !== null && price !== undefined) {
-        return (
-          <div className="flex-1">
-            <div className="text-xs text-muted-foreground mb-1">{label}</div>
-            <a
-              href={url}
-              target="_blank"
-              rel={sponsored ? 'sponsored noopener noreferrer' : 'noopener noreferrer'}
-              className="text-xl md:text-2xl font-bold font-mono text-blue-600 dark:text-blue-400 hover:underline block"
-            >
-              {priceText}
-            </a>
-          </div>
-        )
-      }
-      return (
-        <div className="flex-1">
-          <div className="text-xs text-muted-foreground mb-1">{label}</div>
-          <div className="text-xl md:text-2xl font-bold font-mono">
-            {priceText}
-          </div>
-        </div>
-      )
-    }
-
-    return (
-      <div className="flex flex-col gap-2">
-        <div className="flex items-baseline gap-3 md:gap-4">
-          <PriceLink label="TCG Price" price={card.marketPrice} url={affiliateTcgUrl} sponsored />
-          <PriceLink label="Ungraded" price={card.ungradedPrice} url={priceChartingUrl} />
-        </div>
-        <div className="hidden lg:flex gap-2">
-          <div className="flex-1 text-center px-2 py-1 bg-muted rounded">
-            <div className="text-xs text-muted-foreground">Grade 9</div>
-            <div className="text-sm font-mono font-semibold">
-              {formatPrice(card.grade9Price)}
-            </div>
-          </div>
-          <div className="flex-1 text-center px-2 py-1 bg-muted rounded">
-            <div className="text-xs text-muted-foreground">Grade 10</div>
-            <div className="text-sm font-mono font-semibold">
-              {formatPrice(card.grade10Price)}
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  // Card component for unified grid layout (mobile + desktop)
-  const CardItem = ({ card, priority = false }: { card: CardRow; priority?: boolean }) => {
-    // Determine URLs for TCG and PriceCharting
-    let tcgUrl: string | undefined
-    let priceChartingUrl: string | undefined
-
-    if (card.isMerged && card.mergedUrls && card.mergedUrls.length > 1) {
-      // For merged cards, find the appropriate URLs
-      card.mergedUrls.forEach((url) => {
-        if (url && typeof url === 'string') {
-          if (url.includes('tcgplayer.com')) {
-            tcgUrl = url
-          } else if (url.includes('pricecharting.com')) {
-            priceChartingUrl = url
-          }
-        }
-      })
-    } else {
-      // For single source cards, determine which URL it is
-      if (card.url && typeof card.url === 'string') {
-        if (card.url.includes('tcgplayer.com')) {
-          tcgUrl = card.url
-        } else if (card.url.includes('pricecharting.com')) {
-          priceChartingUrl = card.url
-        }
-      }
-    }
-
-    const affiliateTcgUrl = buildTcgplayerAffiliateUrl(tcgUrl)
-
-    return (
-      <div className="border rounded-lg p-3 md:p-4 space-y-3 bg-card flex flex-col h-full">
-        {/* Name Row - Compact */}
-        <div className="font-medium min-h-[2.5rem] flex flex-col gap-1">
-          <span className="text-blue-600 dark:text-blue-400 break-words text-sm md:text-base">{card.name}</span>
-          {(card.setDisplay || card.No) && (
-            <div 
-              className="text-xs text-muted-foreground flex items-center gap-2 truncate w-full"
-              title={`${card.setDisplay || ''}${card.setDisplay && card.No ? ' • ' : ''}${card.No ? `#${card.No}` : ''}`}
-            >
-              {card.setDisplay && <span className="truncate">{card.setDisplay}</span>}
-              {card.setDisplay && card.No && <span className="shrink-0">•</span>}
-              {card.No && <span className="shrink-0">#{card.No}</span>}
-            </div>
-          )}
-        </div>
-
-        {/* Large Image - Responsive sizing */}
-        <div className="w-full aspect-square rounded-md overflow-hidden bg-muted">
-          <CardImage card={card} priority={priority} />
-        </div>
-
-        {/* Prominent Pricing Section */}
-        <PriceDisplay card={card} tcgUrl={tcgUrl} priceChartingUrl={priceChartingUrl} />
-
-        {/* Actions Footer - Compact */}
-        <div className="flex items-center justify-between gap-2 pt-2 border-t mt-auto">
-          <span className="text-xs text-muted-foreground">
-            {formatLastUpdated(card.lastCheckedAt)}
-          </span>
-          <div className="flex shrink-0 items-center gap-1">
-            {affiliateTcgUrl ? (
-              <Button asChild variant="outline" size="sm" className="h-8 px-2 md:px-3">
-                <a
-                  href={affiliateTcgUrl}
-                  target="_blank"
-                  rel="sponsored noopener noreferrer"
-                  aria-label={`View ${card.name} on TCGplayer`}
-                >
-                  <ExternalLink className="h-4 w-4 md:mr-1" />
-                  <span className="hidden md:inline">TCGplayer</span>
-                </a>
-              </Button>
-            ) : null}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="h-8 w-8 md:h-9 md:w-auto md:px-3 p-0" title="More actions">
-                  <MoreHorizontal className="h-4 w-4 md:mr-2" />
-                  <span className="hidden md:inline">More</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  onClick={() => handleDeleteCard(card.id)}
-                  disabled={deleteCardMutation.isPending}
-                  className="text-destructive"
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  // Helper function to get the effective price for sorting
-  // If both exist, use ungraded PriceCharting price, else use TCG price, if only one exists use that
-  const getEffectivePrice = (card: CardRow): number | null => {
-    const hasUngraded = card.ungradedPrice !== null && card.ungradedPrice !== undefined
-    const hasMarket = card.marketPrice !== null && card.marketPrice !== undefined
-    
-    if (hasUngraded && hasMarket) {
-      // If both exist, use ungraded PriceCharting price
-      return card.ungradedPrice!
-    } else if (hasUngraded) {
-      // If only ungraded exists, use that
-      return card.ungradedPrice!
-    } else if (hasMarket) {
-      // If only market price exists, use that
-      return card.marketPrice!
-    }
-    // Neither exists
-    return null
-  }
-
-  const sortedCards = (() => {
-    const copy = [...cards]
-    copy.sort((a, b) => {
-      const direction = sortDir === 'asc' ? 1 : -1
-      const nullsLast = (v: unknown) => (v === null || v === undefined || v === '')
-      switch (sortKey) {
-        case 'name': {
-          const av = a.name || ''
-          const bv = b.name || ''
-          return av.localeCompare(bv) * direction
-        }
-        case 'marketPrice': {
-          const av = getEffectivePrice(a)
-          const bv = getEffectivePrice(b)
-          if (nullsLast(av) && nullsLast(bv)) return 0
-          if (nullsLast(av)) return 1
-          if (nullsLast(bv)) return -1
-          return (((av as number) - (bv as number)) || 0) * direction
-        }
-        default:
-          return 0
-      }
-    })
-    return copy
-  })()
-
-  const toggleSort = (key: 'name' | 'marketPrice') => {
-    if (sortKey === key) {
-      setSortDir(sortDir === 'asc' ? 'desc' : 'asc')
-    } else {
-      setSortKey(key)
-      setSortDir('asc')
-    }
-  }
-
-  if (isLoading) {
-    return <WatchlistSkeleton />
-  }
-
-  if (isError) {
-    return (
-      <div className="text-center py-8 border rounded-lg">
-        <p className="text-destructive font-medium">Failed to load cards</p>
-        <p className="text-sm text-muted-foreground mt-1">
-          {error instanceof Error ? error.message : 'Unknown error occurred'}
-        </p>
-        <Button
-          variant="outline"
-          onClick={() => queryClient.invalidateQueries({ queryKey: ['cards', profile] })}
-          className="mt-4"
-        >
-          <RefreshCw className="h-4 w-4 mr-2" />
-          Retry
-        </Button>
-      </div>
-    )
+    setError('')
+    add.mutate(url.trim())
   }
 
   return (
-    <div className="space-y-6">
-      {/* Add Card Form */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-        {/* Profile pills moved to page header */}
-
-        <form onSubmit={handleAddCard} className="flex-1 flex gap-2">
-          <Input
-            type="url"
-            placeholder="Paste TCGplayer or PriceCharting URL here..."
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            className="flex-1"
-            disabled={isAdding}
-          />
-          <Button type="submit" disabled={isAdding || !url.trim()}>
-            {isAdding ? (
-              <RefreshCw className="h-4 w-4 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-            Add Card
-          </Button>
-        </form>
-        
+    <form onSubmit={handleSubmit} noValidate>
+      <div className="flex gap-2">
+        <Input
+          type="url"
+          aria-label="Card URL"
+          aria-invalid={!!error}
+          aria-describedby={error ? 'add-error' : undefined}
+          placeholder="Paste TCGplayer or PriceCharting URL here..."
+          value={url}
+          onChange={(event) => {
+            setUrl(event.target.value)
+            setError('')
+          }}
+          className="flex-1"
+          disabled={add.isPending}
+        />
+        <Button type="submit" disabled={add.isPending || !url.trim()}>
+          {add.isPending ? <RefreshCw className="size-4 animate-spin" /> : <Plus className="size-4" />}
+          Add Card
+        </Button>
       </div>
+      {error && <p id="add-error" role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+    </form>
+  )
+}
 
+export function Watchlist({ profile }: { profile: string }) {
+  const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<CardSort>({ key: 'name', direction: 'asc' })
+  const [now, setNow] = useState<number | null>(null)
+  const client = useQueryClient()
+
+  useEffect(() => {
+    setNow(Date.now())
+    const interval = setInterval(() => setNow(Date.now()), 60000)
+    return () => clearInterval(interval)
+  }, [])
+
+  const { data, error, refetch, isFetching } = useQuery<WatchlistCard[]>({
+    queryKey: ['cards', profile],
+    queryFn: ({ signal }) => requestCards(
+      `/api/cards?profile=${encodeURIComponent(profile)}`,
+      { cache: 'no-store', signal },
+      'Failed to fetch cards',
+    ),
+  })
+
+  const { mutate: remove, isPending: deleting } = useMutation({
+    mutationFn: (id: string) => requestCards(`/api/cards?${new URLSearchParams({ id, profile })}`, {
+      method: 'DELETE',
+      headers: API_SECRET_HEADERS,
+    }, 'Failed to delete card'),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['cards', profile] })
+      toast.success(`Card removed from ${profile}’s watchlist`)
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  const handleDelete = useCallback((card: WatchlistCard) => {
+    if (confirm(`Remove ${card.name} from ${profile}’s watchlist?`)) remove(card.id)
+  }, [profile, remove])
+
+  const cards = useMemo(() => selectCards(data ?? [], search, sort), [data, search, sort])
+
+  function toggleSort(key: CardSort['key']) {
+    setSort((previous) => ({
+      key,
+      direction: previous.key === key && previous.direction === 'asc' ? 'desc' : 'asc',
+    }))
+  }
+
+  if (!data && !error) return <WatchlistSkeleton />
+
+  const warning = error && (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border rounded-lg p-4 text-sm">
+      <div>
+        <p className="text-destructive font-medium">
+          {data ? 'Refresh failed. Showing the last saved cards.' : 'Failed to load cards'}
+        </p>
+        <p className="text-muted-foreground">{error.message}</p>
+      </div>
+      <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>
+        <RefreshCw className="size-4" /> Retry
+      </Button>
+    </div>
+  )
+  if (!data) return warning
+
+  return (
+    <div className="space-y-6">
+      {warning}
+      <AddCardForm profile={profile} onAdded={() => setSearch('')} />
       <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
         {TCGPLAYER_AFFILIATE_DISCLOSURE}
       </div>
 
-      {/* Sort Controls */}
-      <div className="flex items-center gap-4 text-sm">
-        <span className="text-muted-foreground">Sort by:</span>
-        <button
-          type="button"
-          className="flex items-center gap-1 px-3 py-1.5 rounded-md hover:bg-accent transition-colors"
-          onClick={() => toggleSort('name')}
-        >
-          Name
-          {sortKey === 'name' ? (
-            <span aria-hidden className="text-xs">{sortDir === 'asc' ? '▲' : '▼'}</span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          className="flex items-center gap-1 px-3 py-1.5 rounded-md hover:bg-accent transition-colors"
-          onClick={() => toggleSort('marketPrice')}
-        >
-          Price
-          {sortKey === 'marketPrice' ? (
-            <span aria-hidden className="text-xs">{sortDir === 'asc' ? '▲' : '▼'}</span>
-          ) : null}
-        </button>
-      </div>
-
-      {/* Unified Responsive Grid Layout */}
-      {isLoading ? (
-        <div className="text-center py-12">
-          <RefreshCw className="h-8 w-8 animate-spin mx-auto" />
-          <p className="mt-2 text-muted-foreground">Loading cards...</p>
+      {data.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <div className="relative w-full sm:flex-1 sm:max-w-sm">
+            <Search aria-hidden className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search cards"
+              placeholder="Search by name, set, or number"
+              className="pl-9"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <span role="status" className="text-muted-foreground tabular-nums">
+            {search.trim() && `${cards.length} of `}{data.length} {data.length === 1 ? 'card' : 'cards'}
+          </span>
+          <div className="flex items-center gap-1 ml-auto">
+            <span className="text-muted-foreground">Sort by</span>
+            {(['name', 'price'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={sort.key === key}
+                className="flex items-center gap-1 px-2 py-2 rounded-md hover:bg-accent aria-pressed:bg-muted"
+                onClick={() => toggleSort(key)}
+              >
+                {key === 'name' ? 'Name' : 'Price'}
+                {sort.key === key && (
+                  <>
+                    <span aria-hidden className="text-xs">{sort.direction === 'asc' ? '▲' : '▼'}</span>
+                    <span className="sr-only">{sort.direction === 'asc' ? ' ascending' : ' descending'}</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
-      ) : cards.length === 0 ? (
+      )}
+
+      {data.length === 0 ? (
         <div className="text-center py-12 border rounded-lg">
           <p className="text-muted-foreground">No cards in your watchlist yet.</p>
           <p className="text-sm text-muted-foreground mt-1">
             Add a TCGplayer or PriceCharting URL above to get started.
           </p>
         </div>
+      ) : cards.length === 0 ? (
+        <div className="text-center py-12 border rounded-lg">
+          <p>No cards match your search.</p>
+          <Button variant="outline" className="mt-3" onClick={() => setSearch('')}>Clear search</Button>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4 md:gap-6">
-          {sortedCards.map((card, index) => (
-            <CardItem key={card.id} card={card} priority={index < 6} />
+        <div className={cardGridClass}>
+          {cards.map((card, index) => (
+            <CardItem key={card.id} card={card} priority={index < 6} now={now} deleting={deleting} onDelete={handleDelete} />
           ))}
         </div>
       )}
     </div>
   )
-}
-
-export function Watchlist({ profiles = defaultProfiles }: WatchlistProps) {
-  // HydrationBoundary is already handled in Providers component
-  // Just render the content directly
-  return <WatchlistContent profiles={profiles} />
 }

@@ -1,42 +1,23 @@
-'use client'
-
-import { useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { getProfilePreference, setProfile as saveProfile } from '@/lib/profile-storage'
-
-const defaultProfiles = ['Chen', 'Tiff', 'Pho', 'Ying'] as const
+import { Button } from './ui/button'
 
 interface ProfilePillsProps {
-  profiles?: readonly string[]
+  profiles: readonly string[]
+  selected: string
+  onSelect: (profile: string) => void
 }
 
-export function ProfilePills({ profiles = defaultProfiles }: ProfilePillsProps) {
-  const [profile, setProfile] = useState<string>(() => {
-    // Initialize from storage on client-side only
-    if (typeof window !== 'undefined') {
-      return getProfilePreference(profiles)
-    }
-    return profiles[0]
-  })
-
-  const handleSelect = (p: string) => {
-    setProfile(p)
-    saveProfile(p) // Sync both localStorage and cookies
-    window.dispatchEvent(new CustomEvent('watchlist:profile-change', { detail: p }))
-  }
-
+export function ProfilePills({ profiles, selected, onSelect }: ProfilePillsProps) {
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      {profiles.map((p) => (
+    <div className="flex items-center gap-2 flex-wrap" role="group" aria-label="Watchlist profile">
+      {profiles.map((profile) => (
         <Button
-          key={p}
+          key={profile}
           type="button"
-          variant={p === profile ? 'default' : 'outline'}
-          onClick={() => handleSelect(p)}
-          className={p === profile ? '' : 'bg-background dark:bg-input/30'}
-          aria-pressed={p === profile}
+          variant={profile === selected ? 'default' : 'outline'}
+          onClick={() => onSelect(profile)}
+          aria-pressed={profile === selected}
         >
-          {p}
+          {profile}
         </Button>
       ))}
     </div>
