@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { extractCardMatch, areCardsSame, type CardMatch } from './card-matching'
 import { scrapeWithPuppeteer } from './puppeteer-scraping'
@@ -6,44 +6,21 @@ import { scrapePriceCharting } from './pricecharting-scraping'
 import { scrapeWithFallback } from './scraping-fallback'
 import { withRedis } from './redis'
 import { parseCardUrl } from './card-url'
+import { extractPrices, priceUpsert, selectPricing, type Pricing } from './card-pricing'
 import { refreshedCardImage } from './card-images'
 
-export interface CardWithSources {
-  id: string
-  name: string
-  setDisplay: string | null
-  No: string | null
-  rarity: string | null
-  imageUrl: string | null
-  createdAt: Date
-  updatedAt: Date
-  sources: CardSource[]
-}
+export type CardWithSources = Prisma.CardGetPayload<{
+  include: { sources: { include: { prices: true } } }
+}>
+export type CardSource = CardWithSources['sources'][number]
+export type CardPrice = CardSource['prices'][number]
 
-export interface CardSource {
-  id: string
-  cardId: string
-  sourceType: string
-  url: string
-  productId: string | null
-  currency: string
-  lastCheckedAt: Date | null
-  createdAt: Date
-  updatedAt: Date
-  prices: CardPrice[]
+type DisplaySource = Pick<CardSource, 'sourceType' | 'url' | 'productId' | 'lastCheckedAt'> & {
+  prices: Pick<CardPrice, 'priceType' | 'price' | 'updatedAt'>[]
 }
+type DisplayCard = Omit<CardWithSources, 'sources'> & { sources: DisplaySource[] }
 
-export interface CardPrice {
-  id: string
-  sourceId: string
-  priceType: string
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  price: any // Prisma Decimal type
-  createdAt: Date
-  updatedAt: Date
-}
-
-export interface CardDisplayData {
+export interface CardDisplayData extends Pricing {
   id: string
   name: string
   url: string
@@ -55,23 +32,8 @@ export interface CardDisplayData {
     url: string
     displayName: string
   }>
-  pricing: {
-    marketPrice?: number
-    ungradedPrice?: number
-    grade7Price?: number
-    grade8Price?: number
-    grade9Price?: number
-    grade95Price?: number
-    grade10Price?: number
-  }
-  // Flattened pricing fields for frontend compatibility
-  marketPrice?: number
-  ungradedPrice?: number
-  grade7Price?: number
-  grade8Price?: number
-  grade9Price?: number
-  grade95Price?: number
-  grade10Price?: number
+  pricing: Pricing
+  priceUpdatedAt: Date | null
   setDisplay?: string
   No?: string
   rarity?: string
@@ -84,7 +46,7 @@ export interface CardDisplayData {
   mergedSources?: string[]
 }
 
-type PrismaTransaction = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0]
+type PrismaTransaction = Prisma.TransactionClient
 
 export class CardService {
   private readonly REDIS_TTL = 2 * 60 // 2 minutes in seconds
@@ -347,13 +309,13 @@ export class CardService {
     if (cached) return cached
 
     // Reading an empty watchlist must not create profiles or race concurrent reads.
-    const profile = await prisma.profile.findUnique({ where: { name: profileName } })
+    const profile = await prisma.profile.findUnique({ where: { name: profileName }, select: { id: true } })
     if (!profile) return []
 
     // Optimized query: Get user cards with basic card info first
     const userCards = await prisma.userCard.findMany({
       where: { userId: profile.id },
-      include: {
+      select: {
         card: {
           select: {
             id: true,
@@ -374,28 +336,24 @@ export class CardService {
       return []
     }
 
-    // Get sources separately for better performance
-    const cardIds = userCards.map(uc => uc.card.id)
+    // Fetch all sources in one batch, without loading unused price metadata.
     const sources = await prisma.cardSource.findMany({
-      where: { cardId: { in: cardIds } },
-      include: { prices: true }
+      where: { cardId: { in: userCards.map(({ card }) => card.id) } },
+      select: {
+        cardId: true, sourceType: true, url: true, productId: true, lastCheckedAt: true,
+        prices: { select: { priceType: true, price: true, updatedAt: true } },
+      },
     })
+    const sourcesByCard = new Map<string, typeof sources>()
+    for (const source of sources) {
+      const group = sourcesByCard.get(source.cardId)
+      if (group) group.push(source)
+      else sourcesByCard.set(source.cardId, [source])
+    }
+    const result = userCards.map(({ card }) =>
+      this.getCardDisplayData({ ...card, sources: sourcesByCard.get(card.id) ?? [] })
+    )
 
-    // Group sources by cardId for efficient lookup
-    const sourcesByCard = sources.reduce((acc, source) => {
-      if (!acc[source.cardId]) acc[source.cardId] = []
-      acc[source.cardId].push(source)
-      return acc
-    }, {} as Record<string, CardSource[]>)
-
-    // Combine data efficiently
-    const cardsWithSources = userCards.map(uc => ({
-      ...uc.card,
-      sources: sourcesByCard[uc.card.id] || []
-    }))
-
-    const result = cardsWithSources.map(card => this.getCardDisplayData(card as CardWithSources))
-    
     // Cache the result
     await this.setCachedCards(profileName, result)
     
@@ -432,7 +390,7 @@ export class CardService {
     const result = await prisma.$transaction(async (tx) => {
       for (const refreshResult of refreshResults) {
         if (refreshResult.newData) {
-          await this.refreshCardSource(tx, refreshResult.source.id, refreshResult.newData)
+          await this.updateCardSource(tx, refreshResult.source.id, refreshResult.newData)
           const imageUrl = refreshedCardImage(card.imageUrl, refreshResult.newData.imageUrl)
           if (imageUrl) {
             await tx.card.update({ where: { id: cardId }, data: { imageUrl } })
@@ -443,7 +401,8 @@ export class CardService {
 
       // Return updated card
       const updatedCard = await this.getCardWithSources(tx, cardId)
-      return this.getCardDisplayData(updatedCard!)
+      if (!updatedCard) throw new Error('Card no longer exists')
+      return this.getCardDisplayData(updatedCard)
     })
 
     // Invalidate cache for all profiles that have this card (outside the
@@ -555,7 +514,7 @@ export class CardService {
     
     if (existingSource) {
       // Update existing source
-      await this.updateCardSource(tx, existingSource.id, newSourceData)
+      await this.updateCardSource(tx, existingSource.id, newSourceData, true)
     } else {
       // Create new source
       await this.createCardSource(tx, existingCard.id, newSourceData)
@@ -678,11 +637,8 @@ export class CardService {
   }
 
   private async createCardSource(tx: PrismaTransaction, cardId: string, sourceData: Record<string, unknown>): Promise<void> {
-    // Validate sourceData
-    if (!sourceData || typeof sourceData !== 'object') {
-      throw new Error('Invalid sourceData provided to createCardSource')
-    }
-    
+    const prices = extractPrices(sourceData)
+
     const source = await tx.cardSource.create({
       data: {
         cardId: cardId,
@@ -690,104 +646,36 @@ export class CardService {
         url: typeof sourceData.url === 'string' ? sourceData.url : '',
         productId: typeof sourceData.productId === 'string' ? sourceData.productId : '',
         currency: typeof sourceData.currency === 'string' ? sourceData.currency : 'USD',
-        lastCheckedAt: new Date()
-      }
+        lastCheckedAt: prices.length ? new Date() : null,
+      },
     })
 
-    // Create prices
-    const prices = this.extractPrices(sourceData)
     for (const price of prices) {
-      await tx.cardPrice.create({
-        data: {
-          sourceId: source.id,
-          priceType: price.priceType,
-          price: price.price
-        }
-      })
+      await tx.cardPrice.create({ data: { sourceId: source.id, ...price } })
     }
   }
 
-  private async updateCardSource(tx: PrismaTransaction, sourceId: string, sourceData: Record<string, unknown>): Promise<void> {
-    // Validate sourceData
-    if (!sourceData || typeof sourceData !== 'object') {
-      throw new Error('Invalid sourceData provided to updateCardSource')
-    }
-    
-    // Update source metadata.
-    // scrapeCardData() returns productId: '' when Puppeteer scraping fails (see
-    // its catch branch), so an empty/falsy productId here does not mean "this
-    // source has no product ID" - it can also mean "we failed to look it up this
-    // time". Only overwrite productId when the new data actually provides a
-    // non-empty value, so a failed scrape (possibly for an unrelated card, if
-    // findMatchingCards produced a false-positive match - see areCardsSame in
-    // card-matching.ts) never blanks out a previously-valid productId, which is
-    // used to build image/export URLs.
-    const newProductId = typeof sourceData.productId === 'string' ? sourceData.productId : ''
-    await tx.cardSource.update({
-      where: { id: sourceId },
-      data: {
-        url: typeof sourceData.url === 'string' ? sourceData.url : '',
-        ...(newProductId ? { productId: newProductId } : {}),
-        currency: typeof sourceData.currency === 'string' ? sourceData.currency : 'USD',
-        lastCheckedAt: new Date()
-      }
-    })
+  private async updateCardSource(
+    tx: PrismaTransaction,
+    sourceId: string,
+    sourceData: Record<string, unknown>,
+    updateMetadata = false,
+  ): Promise<void> {
+    const prices = extractPrices(sourceData)
+    if (!prices.length && !updateMetadata) return
 
-    // Update prices
-    const prices = this.extractPrices(sourceData)
+    // Re-adding a source can repair metadata even if the scraper had no prices.
+    // Never clear an existing product ID, or advance the check time on a miss.
+    const data: Prisma.CardSourceUpdateInput = {}
+    if (updateMetadata) {
+      if (typeof sourceData.url === 'string' && sourceData.url) data.url = sourceData.url
+      if (typeof sourceData.productId === 'string' && sourceData.productId) data.productId = sourceData.productId
+      if (typeof sourceData.currency === 'string' && sourceData.currency) data.currency = sourceData.currency
+    }
+    if (prices.length) data.lastCheckedAt = new Date()
+    if (Object.keys(data).length) await tx.cardSource.update({ where: { id: sourceId }, data })
     for (const price of prices) {
-      await tx.cardPrice.upsert({
-        where: {
-          sourceId_priceType: {
-            sourceId: sourceId,
-            priceType: price.priceType
-          }
-        },
-        update: {
-          price: price.price
-        },
-        create: {
-          sourceId: sourceId,
-          priceType: price.priceType,
-          price: price.price
-        }
-      })
-    }
-  }
-
-  private async refreshCardSource(tx: PrismaTransaction, sourceId: string, sourceData: Record<string, unknown>): Promise<void> {
-    // Validate sourceData
-    if (!sourceData || typeof sourceData !== 'object') {
-      throw new Error('Invalid sourceData provided to refreshCardSource')
-    }
-    
-    // Only update lastCheckedAt timestamp for refresh
-    await tx.cardSource.update({
-      where: { id: sourceId },
-      data: {
-        lastCheckedAt: new Date()
-      }
-    })
-
-    // Update prices only
-    const prices = this.extractPrices(sourceData)
-    for (const price of prices) {
-      await tx.cardPrice.upsert({
-        where: {
-          sourceId_priceType: {
-            sourceId: sourceId,
-            priceType: price.priceType
-          }
-        },
-        update: {
-          price: price.price
-        },
-        create: {
-          sourceId: sourceId,
-          priceType: price.priceType,
-          price: price.price
-        }
-      })
+      await tx.cardPrice.upsert(priceUpsert(sourceId, price))
     }
   }
 
@@ -823,26 +711,7 @@ export class CardService {
     return { ...scrapedData, ...source, currency: 'USD' }
   }
 
-  private extractPrices(sourceData: Record<string, unknown>): Array<{ priceType: string; price: number }> {
-    const fields = {
-      marketPrice: 'market',
-      ungradedPrice: 'ungraded',
-      grade7Price: 'grade7',
-      grade8Price: 'grade8',
-      grade9Price: 'grade9',
-      grade95Price: 'grade95',
-      grade10Price: 'grade10',
-    }
-    return Object.entries(fields).flatMap(([field, priceType]) => {
-      const price = sourceData[field]
-      // Missing, zero and invalid scrape results must never erase known prices.
-      return typeof price === 'number' && Number.isFinite(price) && price > 0
-        ? [{ priceType, price }]
-        : []
-    })
-  }
-
-  private getCardDisplayData(card: CardWithSources): CardDisplayData {
+  private getCardDisplayData(card: DisplayCard): CardDisplayData {
     // Apply verified source moves to links as well as scraper requests.
     card = { ...card, sources: card.sources.map((source) => {
       try {
@@ -851,12 +720,8 @@ export class CardService {
         return source
       }
     }) }
-    const consolidatedPricing = this.consolidatePricing(card.sources)
-    
-    // For merged cards, prefer PriceCharting for better metadata (setDisplay, No, rarity, imageUrl)
-    // but fall back to TCGplayer if PriceCharting data is not available
-    // Note: Card metadata is stored at the Card level, not CardSource level
-    
+    const { pricing, priceUpdatedAt } = selectPricing(card.sources)
+
     return {
       id: card.id,
       name: card.name,
@@ -872,15 +737,9 @@ export class CardService {
         url: s.url,
         displayName: s.sourceType === 'tcgplayer' ? 'TCGplayer' : 'PriceCharting'
       })),
-      pricing: consolidatedPricing,
-      // Flatten pricing data for frontend compatibility
-      marketPrice: consolidatedPricing.marketPrice,
-      ungradedPrice: consolidatedPricing.ungradedPrice,
-      grade7Price: consolidatedPricing.grade7Price,
-      grade8Price: consolidatedPricing.grade8Price,
-      grade9Price: consolidatedPricing.grade9Price,
-      grade95Price: consolidatedPricing.grade95Price,
-      grade10Price: consolidatedPricing.grade10Price,
+      pricing,
+      ...pricing,
+      priceUpdatedAt,
       setDisplay: card.setDisplay ?? undefined,
       No: card.No ?? undefined,
       rarity: card.rarity ?? undefined,
@@ -896,66 +755,6 @@ export class CardService {
       mergedUrls: card.sources.map(s => s.url),
       mergedSources: card.sources.map(s => s.sourceType)
     }
-  }
-
-  private consolidatePricing(sources: CardSource[]): CardDisplayData['pricing'] {
-    const pricing: CardDisplayData['pricing'] = {}
-    
-    // Sort sources to prioritize PriceCharting for graded prices and TCGplayer for market price
-    const sortedSources = [...sources].sort((a, b) => {
-      // PriceCharting first for graded prices, TCGplayer first for market price
-      if (a.sourceType === 'pricecharting' && b.sourceType === 'tcgplayer') return -1
-      if (a.sourceType === 'tcgplayer' && b.sourceType === 'pricecharting') return 1
-      return 0
-    })
-    
-    for (const source of sortedSources) {
-      for (const price of source.prices) {
-        // Map price types to the expected keys
-        let key: keyof typeof pricing
-        switch (price.priceType) {
-          case 'market':
-            key = 'marketPrice'
-            break
-          case 'ungraded':
-            key = 'ungradedPrice'
-            break
-          case 'grade7':
-            key = 'grade7Price'
-            break
-          case 'grade8':
-            key = 'grade8Price'
-            break
-          case 'grade9':
-            key = 'grade9Price'
-            break
-          case 'grade95':
-            key = 'grade95Price'
-            break
-          case 'grade10':
-            key = 'grade10Price'
-            break
-          default:
-            continue
-        }
-        
-        // Only set if not already set, or if this is a better source for this price type
-        if (pricing[key] === undefined) {
-          pricing[key] = Number(price.price)
-        } else {
-          // For graded prices, prefer PriceCharting data
-          if (['ungradedPrice', 'grade7Price', 'grade8Price', 'grade9Price', 'grade95Price', 'grade10Price'].includes(key) && source.sourceType === 'pricecharting') {
-            pricing[key] = Number(price.price)
-          }
-          // For market price, prefer TCGplayer data
-          else if (key === 'marketPrice' && source.sourceType === 'tcgplayer') {
-            pricing[key] = Number(price.price)
-          }
-        }
-      }
-    }
-    
-    return pricing
   }
 
   /**

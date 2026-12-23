@@ -9,6 +9,7 @@ export interface WatchlistCard extends CardImageData {
   grade10Price?: number
   // Server rendering can pass Date objects. The API and Redis return ISO strings.
   lastCheckedAt?: string | Date
+  priceUpdatedAt?: string | Date | null
 }
 
 export type CardSort = { key: 'name' | 'price'; direction: 'asc' | 'desc' }
@@ -37,7 +38,7 @@ export function selectCards(cards: WatchlistCard[], search: string, sort: CardSo
 const initialDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const localDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 
-export function formatLastUpdated(value: WatchlistCard['lastCheckedAt'], now: number | null) {
+export function formatLastUpdated(value: WatchlistCard['priceUpdatedAt'], now: number | null) {
   if (!value) return 'not yet synced'
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return 'not yet synced'

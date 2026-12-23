@@ -13,7 +13,9 @@ const { scrapeWithPuppeteer } = require('../dist/lib/puppeteer-scraping')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { scrapePriceCharting } = require('../dist/lib/pricecharting-scraping')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { scrapeWithFallback } = require('../dist/lib/scraping-fallback')
+const { parseCardUrl } = require('../dist/lib/card-url')
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { extractPrices, priceUpsert } = require('../dist/lib/card-pricing')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { refreshedCardImage } = require('../dist/lib/card-images')
 
@@ -28,13 +30,9 @@ function parseBoolean(value) {
   return /^(1|true|yes)$/i.test(value || '')
 }
 
-function isValidPrice(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-}
-
 class SmartBatcher {
   constructor() {
-    this.batchSize = parseInt(process.env.BATCH_SIZE || '10')
+    this.batchSize = parseOptionalPositiveInt(process.env.BATCH_SIZE) ?? 10
     this.delayMinutes = parseInt(process.env.DELAY_MINUTES || '2')
     this.delayMs = this.delayMinutes * 60 * 1000
     // Pacing applied between individual source refreshes for the same card
@@ -75,8 +73,7 @@ class SmartBatcher {
         sources: {
           select: {
             id: true,
-            url: true,
-            productId: true
+            url: true
           }
         }
       }
@@ -140,14 +137,7 @@ class SmartBatcher {
       throw error
     }
 
-    // Refresh every source attached to the card, not just the first one.
-    // A card can have multiple sources (e.g. a TCGplayer source and a
-    // PriceCharting source merged onto it by the fuzzy-matching logic in
-    // card-service.ts), and each one needs its own scrape + lastCheckedAt
-    // update or its prices silently go stale while the UI's freshness
-    // label ("updated Xm ago") keeps reporting whichever source WAS
-    // refreshed.
-    //
+    // Refresh both sources on a merged card so neither price silently goes stale.
     // Sources are refreshed sequentially (with a delay between them,
     // sourceDelayMs) rather than in parallel, so a multi-source card
     // doesn't multiply the number of simultaneous requests hitting
@@ -185,15 +175,10 @@ class SmartBatcher {
   async refreshSource(card, source) {
     this.log(`Refreshing card: ${card.name} source ${source.id} (${source.url})`)
 
-    // Scrape the card data
-    let scrapedData
-    if (source.url.includes('tcgplayer.com')) {
-      scrapedData = await scrapeWithPuppeteer(source.url, source.productId || '')
-    } else if (source.url.includes('pricecharting.com')) {
-      scrapedData = await scrapePriceCharting(source.url)
-    } else {
-      scrapedData = await scrapeWithFallback(source.url)
-    }
+    const { url, sourceType, productId } = parseCardUrl(source.url)
+    const scrapedData = sourceType === 'tcgplayer'
+      ? await scrapeWithPuppeteer(url, productId)
+      : await scrapePriceCharting(url)
 
     if (this.dryRun) {
       this.log(`DRY_RUN enabled; skipped database update for ${card.name} (${source.url})`)
@@ -211,38 +196,16 @@ class SmartBatcher {
       card.imageUrl = imageUrl
     }
 
-    const prices = []
-    if (isValidPrice(scrapedData.marketPrice)) prices.push({ sourceId, priceType: 'market', price: scrapedData.marketPrice })
-    if (isValidPrice(scrapedData.ungradedPrice)) prices.push({ sourceId, priceType: 'ungraded', price: scrapedData.ungradedPrice })
-    if (isValidPrice(scrapedData.grade7Price)) prices.push({ sourceId, priceType: 'grade7', price: scrapedData.grade7Price })
-    if (isValidPrice(scrapedData.grade8Price)) prices.push({ sourceId, priceType: 'grade8', price: scrapedData.grade8Price })
-    if (isValidPrice(scrapedData.grade9Price)) prices.push({ sourceId, priceType: 'grade9', price: scrapedData.grade9Price })
-    if (isValidPrice(scrapedData.grade95Price)) prices.push({ sourceId, priceType: 'grade95', price: scrapedData.grade95Price })
-    if (isValidPrice(scrapedData.grade10Price)) prices.push({ sourceId, priceType: 'grade10', price: scrapedData.grade10Price })
-
-    if (prices.length === 0) {
-      await prisma.cardSource.update({
-        where: { id: sourceId },
-        data: { lastCheckedAt: new Date() }
-      })
-      this.log(`No prices scraped for ${card.name}; preserved existing prices`)
-      return
+    const prices = extractPrices(scrapedData)
+    if (!prices.length) {
+      throw new Error('No valid prices returned. Existing prices and check time were preserved.')
     }
 
-    // Upsert each price in parallel (avoids full wipe when prices haven't changed)
-    await Promise.all(prices.map(priceData =>
-      prisma.cardPrice.upsert({
-        where: { sourceId_priceType: { sourceId: priceData.sourceId, priceType: priceData.priceType } },
-        update: { price: priceData.price },
-        create: priceData
-      })
-    ))
-
-    // Update source lastCheckedAt
-    await prisma.cardSource.update({
-      where: { id: sourceId },
-      data: { lastCheckedAt: new Date() }
-    })
+    // Commit the prices and their check time together, even on a partial scrape.
+    await prisma.$transaction([
+      ...prices.map(price => prisma.cardPrice.upsert(priceUpsert(sourceId, price))),
+      prisma.cardSource.update({ where: { id: sourceId }, data: { lastCheckedAt: new Date() } }),
+    ])
 
     this.log(`Updated ${prices.length} prices for card ${card.name}`)
   }

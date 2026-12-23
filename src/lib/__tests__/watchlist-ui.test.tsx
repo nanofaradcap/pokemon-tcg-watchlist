@@ -140,3 +140,14 @@ it('invalidates only the original list when a pending add finishes after a profi
   assert.match(container.textContent ?? '', /Lugia/)
   assert.equal(fetch.mock.callCount(), 1)
 })
+
+it('shows unsynced for missing quotes even after a recent source check', async () => {
+  client.setQueryData(['cards', 'Chen'], [
+    { ...card, marketPrice: undefined, lastCheckedAt: new Date(), priceUpdatedAt: null },
+    { ...other, lastCheckedAt: new Date(), priceUpdatedAt: new Date(Date.now() - 7200000).toISOString() },
+  ])
+  await mount()
+  assert.match(container.textContent ?? '', /not yet synced/)
+  assert.match(container.textContent ?? '', /2h ago/)
+  assert.doesNotMatch(container.textContent ?? '', /just now/)
+})
