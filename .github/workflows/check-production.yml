@@ -1,0 +1,22 @@
+name: Check deployed watchlist
+on:
+  push:
+    branches: [codex/check-watchlist-production-4]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install chromium --only-shell
+      - run: node scripts/check-production.mjs
