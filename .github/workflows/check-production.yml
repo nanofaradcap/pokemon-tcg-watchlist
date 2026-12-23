@@ -19,3 +19,26 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/check-production.mjs
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      NEXT_TELEMETRY_DISABLED: '1'
+      DATABASE_URL: postgresql://test:test@127.0.0.1:1/watchlist_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Check the production build with read-only card responses
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3030 > "$RUNNER_TEMP/next.log" 2>&1 &
+          trap 'kill "$!" 2>/dev/null || true' EXIT
+          curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:3030/work > /dev/null
+          node scripts/check-production.mjs --candidate

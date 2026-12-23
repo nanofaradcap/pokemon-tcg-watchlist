@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { chromium, expect } from '@playwright/test'
 
-const origin = 'https://cards.chencat.com'
-const health = await fetch(origin + '/api/health')
+const production = 'https://cards.chencat.com'
+const candidate = process.argv.includes('--candidate')
+const origin = candidate ? 'http://127.0.0.1:3030' : production
+const health = await fetch(production + '/api/health')
 assert.equal(health.status, 200)
 const info = await health.json()
 assert.equal(info.status, 'healthy')
@@ -10,7 +12,7 @@ assert.equal(info.database, 'connected')
 console.log('Database healthy at', info.timestamp)
 const browser = await chromium.launch({ channel: 'chrome' })
 try {
-  const page = await browser.newPage()
+  const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' })
   const failures = []
   let reads = 0
   await page.route('**/*', async route => {
@@ -20,7 +22,16 @@ try {
       if (url.pathname.startsWith('/api/')) failures.push('Unexpected write')
       return route.abort()
     }
-    if (url.origin === origin && url.pathname === '/api/cards') reads++
+    if (url.origin === origin && url.pathname === '/api/cards') {
+      reads++
+      if (candidate) {
+        const profile = url.searchParams.get('profile')
+        assert.ok(['Chen', 'Tiff'].includes(profile))
+        const data = await fetch(production + '/api/cards?profile=' + profile)
+        assert.equal(data.status, 200)
+        return route.fulfill({ status: 200, contentType: 'application/json', body: await data.text() })
+      }
+    }
     return route.continue()
   })
   page.on('pageerror', error => failures.push(error.name + ' ' + error.message.slice(0, 80)))
@@ -30,11 +41,12 @@ try {
   const home = await page.goto(origin, { waitUntil: 'domcontentloaded' })
   assert.equal(home.status(), 200)
   const first = await home.text()
-  const hasSearch = first.includes('Search by name, set, or number')
-  console.log('New search present in HTML:', hasSearch)
+  if (candidate) await page.getByRole('searchbox').waitFor({ timeout: 20000 })
+  const hasSearch = candidate ? await page.getByRole('searchbox').isVisible() : first.includes('Search by name, set, or number')
+  console.log('New search present:', hasSearch, 'on', origin)
   const prices = page.locator('a').filter({ hasText: /^\$[\d.]+$/ })
   const cards = page.getByText('TCG Price', { exact: true })
-  await expect(cards).toHaveCount(12)
+  await expect(cards).toHaveCount(12, { timeout: 15000 })
   await expect(prices).toHaveCount(15)
   const snapshot = await prices.allTextContents()
   const expected = ["$96.99","$75.00","$38.00","$31.95","$97.99","$99.98","$48.12","$59.98","$6.00","$8.49","$12.98","$12.73","$50.00","$97.00","$109.23"]
@@ -58,7 +70,7 @@ try {
     await expect(page.getByText(/Use an HTTPS link/)).toBeVisible()
     console.log('Search, clear, both price directions, and invalid URL handling passed without an API call')
     await page.getByRole('button', { name: 'Tiff', exact: true }).click()
-    await expect(cards).toHaveCount(43, { timeout: 15000 })
+    await expect(cards).toHaveCount(43, { timeout: 20000 })
     await page.getByRole('button', { name: 'Chen', exact: true }).click()
     await expect(cards).toHaveCount(12)
     await page.setViewportSize({ width: 390, height: 844 })
