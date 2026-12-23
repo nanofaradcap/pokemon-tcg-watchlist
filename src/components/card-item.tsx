@@ -75,6 +75,8 @@ export const CardItem = memo(function CardItem({ card, priority, deleting, onDel
   const tcgUrl = [card.url, ...(card.mergedUrls ?? [])].find(isTcgplayerDestinationUrl)
   const affiliateTcgUrl = buildTcgplayerAffiliateUrl(tcgUrl)
   const priceChartingUrl = getPriceChartingSourceUrl(card)
+  // Cached responses from before price-level dates were introduced omit this field.
+  const updated = card.priceUpdatedAt === undefined ? card.lastCheckedAt : card.priceUpdatedAt
 
   return (
     <div className="border rounded-lg p-3 md:p-4 space-y-3 bg-card flex flex-col h-full">
@@ -103,8 +105,8 @@ export const CardItem = memo(function CardItem({ card, priority, deleting, onDel
 
       {/* Actions Footer - Compact */}
       <div className="flex items-center justify-between gap-2 pt-2 border-t mt-auto">
-        <span className="text-xs text-muted-foreground">
-          {formatLastUpdated(card.lastCheckedAt, now)}
+        <span className="text-xs text-muted-foreground" title="Oldest listed price update">
+          {formatLastUpdated(updated, now)}
         </span>
         <div className="flex shrink-0 items-center gap-1">
           {affiliateTcgUrl ? (

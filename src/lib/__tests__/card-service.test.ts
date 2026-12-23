@@ -66,6 +66,8 @@ describe('CardService', () => {
     mock.method(prisma.cardSource, 'findMany', async () => card.sources as never)
     const result = await new CardService().getCardsForProfile('Chen')
     assert.equal(result[0].marketPrice, 10)
+    assert.deepEqual(result[0].pricing, { marketPrice: 10 })
+    assert.equal(result[0].priceUpdatedAt, now)
     assert.equal(result[0].productId, '123')
   })
 
@@ -93,7 +95,7 @@ describe('CardService', () => {
   it('preserves prices on scraper failure and invalidates every owner after commit', async () => {
     const card = makeCard()
     mock.method(prisma.card, 'findUnique', async () => card as never)
-    mock.method(prisma.cardSource, 'update', async () => card.sources[0] as never)
+    const updates = mock.method(prisma.cardSource, 'update', async () => card.sources[0] as never)
     let committed = false
     mock.method(prisma, '$transaction', (async (callback: (tx: typeof prisma) => Promise<unknown>) => {
       const value = await callback(prisma)
@@ -109,6 +111,7 @@ describe('CardService', () => {
       del: async (key: string) => { assert.equal(committed, true); invalidated.push(key) },
     } as never))
     assert.equal((await new CardService().refreshCard(card.id)).marketPrice, 10)
+    assert.equal(updates.mock.callCount(), 0, 'A fallback is not a successful price check')
     assert.deepEqual(invalidated.sort(), ['cards:Chen', 'cards:Tiff'])
   })
 
@@ -123,7 +126,6 @@ describe('CardService', () => {
       mockTransaction()
       mock.method(prisma.card, 'findUnique', async () => card as never)
       mock.method(prisma.profile, 'findMany', async () => [])
-      mock.method(prisma.cardSource, 'update', async () => card.sources[0] as never)
       mock.method(pcScraper, 'scrapePriceCharting', async () => ({ name: card.name, url: card.sources[0].url, imageUrl }))
       const writes: unknown[] = []
       mock.method(prisma.card, 'update', async (args: Prisma.CardUpdateArgs) => {
@@ -154,6 +156,7 @@ describe('CardService', () => {
     })
     await new CardService().addCard(`${card.sources[0].url}?tracking=test`, 'Chen')
     assert.equal(sourceWrites.length, 1)
+    assert.equal((sourceWrites[0] as { lastCheckedAt: Date | null }).lastCheckedAt, null)
     assert.equal((sourceWrites[0] as { productId: string }).productId, '123')
     assert.equal((sourceWrites[0] as { url: string }).url, card.sources[0].url)
     const fallback = await import('../scraping-fallback')

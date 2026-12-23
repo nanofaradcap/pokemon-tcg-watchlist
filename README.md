@@ -69,6 +69,12 @@ Redis is optional. Set `REDIS_URL` to enable caching and request limits; without
 4. **Refresh Data**: Click refresh to get the latest prices from both sources
 5. **Manage Cards**: Unmerge cards if needed or remove them from your watchlist
 
+### Price data
+
+The watchlist and CSV export prefer TCGplayer for market prices and PriceCharting for ungraded and graded prices. A valid quote from the other source fills a gap. The date on a card tracks the oldest quote among market, ungraded, grade 9 and grade 10 prices. Cards without any of these quotes show “not yet synced.”
+
+The weekly job and the app both preserve existing prices when a source returns missing, zero or invalid quotes. An image-only update does not advance the price check time. The weekly job compiles the shared TypeScript modules with `npx tsc -p tsconfig.lib.json` before loading them from `dist/lib`.
+
 ## Technology Stack
 
 - **Frontend**: Next.js 15, React 19, TypeScript
