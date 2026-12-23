@@ -8,7 +8,7 @@ const info = await health.json()
 assert.equal(info.status, 'healthy')
 assert.equal(info.database, 'connected')
 console.log('Database healthy at', info.timestamp)
-const browser = await chromium.launch()
+const browser = await chromium.launch({ channel: 'chrome' })
 try {
   const page = await browser.newPage()
   const failures = []
